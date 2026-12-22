@@ -17,7 +17,8 @@ pub struct Config {
     pub max_line_len: NonZeroUsize,
     /// Matches returned by one search.
     pub max_matches: NonZeroUsize,
-    /// Shims hand every call to the system command.
+    /// Shims hand every call to the system command. Any value but `0` turns
+    /// this on, so a value like `true` never leaves a shim active by surprise.
     pub passthrough: bool,
 }
 
@@ -29,7 +30,7 @@ pub struct Overrides {
     pub max_matches: Option<NonZeroUsize>,
 }
 
-/// What to do with an environment variable that holds an invalid value.
+/// What to do with a variable that holds an invalid limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnInvalid {
     /// Native commands: report it as a usage error.
@@ -50,7 +51,7 @@ impl Config {
     ) -> Result<Self, Error> {
         let limit = |given: Option<NonZeroUsize>, name: &str, default: NonZeroUsize| match given {
             Some(value) => Ok(value),
-            None => from_env(&env, name, default, on_invalid, parse_limit),
+            None => limit_from_env(&env, name, default, on_invalid),
         };
         Ok(Self {
             max_chars: limit(overrides.max_chars, "ARD_MAX_CHARS", DEFAULT_MAX_CHARS)?,
@@ -64,7 +65,7 @@ impl Config {
                 "ARD_MAX_MATCHES",
                 DEFAULT_MAX_MATCHES,
             )?,
-            passthrough: from_env(&env, "ARD_PASSTHROUGH", false, on_invalid, parse_switch)?,
+            passthrough: env("ARD_PASSTHROUGH").is_some_and(|value| value != "0"),
         })
     }
 }
@@ -75,26 +76,17 @@ pub fn parse_limit(text: &str) -> Result<NonZeroUsize, String> {
         .map_err(|_| "expected a whole number of at least 1".to_owned())
 }
 
-fn parse_switch(text: &str) -> Result<bool, String> {
-    match text {
-        "0" => Ok(false),
-        "1" => Ok(true),
-        _ => Err("expected 0 or 1".to_owned()),
-    }
-}
-
-fn from_env<T>(
+fn limit_from_env(
     env: impl Fn(&str) -> Option<OsString>,
     name: &str,
-    default: T,
+    default: NonZeroUsize,
     on_invalid: OnInvalid,
-    parse: impl Fn(&str) -> Result<T, String>,
-) -> Result<T, Error> {
+) -> Result<NonZeroUsize, Error> {
     let Some(raw) = env(name) else {
         return Ok(default);
     };
     let text = raw.to_string_lossy();
-    match (parse(&text), on_invalid) {
+    match (parse_limit(&text), on_invalid) {
         (Ok(value), _) => Ok(value),
         (Err(_), OnInvalid::UseDefault) => Ok(default),
         (Err(reason), OnInvalid::Reject) => Err(Error::new(
@@ -159,9 +151,18 @@ mod tests {
                 assert!(error.message.contains(name), "{}", error.message);
             }
         }
-        let vars = [("ARD_PASSTHROUGH", "yes")];
-        let error = Config::resolve(&Overrides::default(), OnInvalid::Reject, env_of(&vars));
-        assert!(error.unwrap_err().message.contains("ARD_PASSTHROUGH"));
+    }
+
+    #[test]
+    fn any_passthrough_value_but_zero_turns_it_on_in_both_modes() {
+        for on_invalid in [OnInvalid::Reject, OnInvalid::UseDefault] {
+            for (value, expected) in [("0", false), ("1", true), ("true", true), ("", true)] {
+                let vars = [("ARD_PASSTHROUGH", value)];
+                let config =
+                    Config::resolve(&Overrides::default(), on_invalid, env_of(&vars)).unwrap();
+                assert_eq!(config.passthrough, expected, "{value:?}");
+            }
+        }
     }
 
     #[test]

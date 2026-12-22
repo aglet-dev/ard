@@ -65,7 +65,7 @@ pub struct Budget {
     max_line_len: usize,
     used: usize,
     exhausted: bool,
-    clipped: bool,
+    truncated: bool,
 }
 
 impl Budget {
@@ -75,7 +75,7 @@ impl Budget {
             max_line_len: config.max_line_len.get(),
             used: 0,
             exhausted: false,
-            clipped: false,
+            truncated: false,
         }
     }
 
@@ -83,22 +83,43 @@ impl Budget {
     /// first `None` every call returns `None`, so output never skips a long
     /// line and resumes at a shorter one.
     ///
-    /// The first line is always admitted, clipped to the line limit, even when
-    /// it alone exceeds the budget. Call this only for lines that exist: a
-    /// refused line is what marks the output as truncated.
+    /// A first line that exceeds the budget is clipped to fit it, which spends
+    /// the budget. At least one character is always shown, so a budget too small
+    /// for the truncation marker (about 40 characters) is overrun.
+    ///
+    /// Call this only for lines that exist: a refused line marks the output as
+    /// truncated.
     pub fn admit<'a>(&mut self, prefix_chars: usize, line: &'a str) -> Option<ClippedLine<'a>> {
         if self.exhausted {
+            self.truncated = true;
             return None;
         }
-        let shown = clip_line(line, self.max_line_len);
-        let cost = prefix_chars + shown.to_string().chars().count() + 1;
+        let mut shown = clip_line(line, self.max_line_len);
+        let cost_of = |shown: ClippedLine| prefix_chars + shown.to_string().chars().count() + 1;
+        let mut cost = cost_of(shown);
+        if self.used == 0 && cost > self.max_chars {
+            self.exhausted = true;
+            // Reserve the marker at its widest: every character truncated.
+            let marker = ClippedLine {
+                text: "",
+                truncated_chars: line.chars().count(),
+            };
+            let room = self.max_chars.saturating_sub(cost_of(marker)).max(1);
+            let fitted = clip_line(line, room.min(self.max_line_len));
+            // Clipping a short line can cost more than showing it whole.
+            if cost_of(fitted) < cost {
+                shown = fitted;
+                cost = cost_of(fitted);
+            }
+        }
         let used = self.used.saturating_add(cost);
         if self.used > 0 && used > self.max_chars {
             self.exhausted = true;
+            self.truncated = true;
             return None;
         }
         self.used = used;
-        self.clipped |= shown.truncated_chars > 0;
+        self.truncated |= shown.truncated_chars > 0;
         Some(shown)
     }
 
@@ -107,14 +128,14 @@ impl Budget {
         self.used
     }
 
-    /// Whether a line was refused.
+    /// Whether the budget is spent, so that no further line is admitted.
     pub fn is_exhausted(&self) -> bool {
         self.exhausted
     }
 
     /// Whether anything was left out: a refused line or the end of a long one.
     pub fn is_truncated(&self) -> bool {
-        self.exhausted || self.clipped
+        self.truncated
     }
 }
 
@@ -175,20 +196,47 @@ mod tests {
     }
 
     #[test]
-    fn first_line_over_budget_is_clipped_to_the_line_limit_and_shown() {
-        let mut budget = budget(5, 20);
-        let line = "漢".repeat(50);
-        let shown = budget.admit(0, &line).unwrap();
-        assert_eq!(shown.text.chars().count(), 20);
-        assert_eq!(shown.truncated_chars, 30);
-        assert!(budget.admit(0, "").is_none());
+    fn first_line_over_budget_is_clipped_to_fit_it() {
+        let line = "漢".repeat(100_000);
+        for max_chars in [50, 100, 299, 12_000] {
+            let mut budget = budget(max_chars, 1_000_000);
+            let shown = budget.admit(7, &line).unwrap();
+            let body = 7 + shown.to_string().chars().count() + 1;
+            assert_eq!(budget.used(), body);
+            // The marker is reserved at its widest, which may waste a digit.
+            assert!((max_chars - 1..=max_chars).contains(&body), "{body}");
+            assert_eq!(shown.text.chars().count() + shown.truncated_chars, 100_000);
+            assert!(budget.is_exhausted() && budget.is_truncated());
+            assert!(budget.admit(0, "").is_none());
+        }
     }
 
     #[test]
-    fn a_whole_file_of_one_line_over_budget_is_not_truncated() {
+    fn the_smaller_of_line_limit_and_budget_applies_to_the_first_line() {
+        let line = "x".repeat(1000);
+        let mut roomy = budget(100, 20);
+        assert_eq!(roomy.admit(0, &line).unwrap().text.len(), 20);
+        assert!(!roomy.is_exhausted());
+
+        let mut tight = budget(100, 300);
+        let shown = tight.admit(0, &line).unwrap();
+        assert!(shown.to_string().len() < 100, "{shown}");
+    }
+
+    #[test]
+    fn a_tiny_budget_still_shows_one_character() {
+        let line = "漢".repeat(1000);
+        let shown = budget(1, 300).admit(7, &line).unwrap();
+        assert_eq!(shown.to_string(), "漢... [truncated 999 chars]");
+    }
+
+    #[test]
+    fn a_short_line_that_clipping_would_lengthen_is_shown_whole() {
         let mut budget = budget(5, 20);
         assert_eq!(budget.admit(0, "0123456789").unwrap().text, "0123456789");
-        assert!(!budget.is_truncated());
+        assert!(!budget.is_truncated(), "nothing is left out yet");
+        assert!(budget.admit(0, "").is_none());
+        assert!(budget.is_truncated());
     }
 
     #[test]
