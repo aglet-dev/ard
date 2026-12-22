@@ -62,11 +62,15 @@ fn an_outline_of_5000_lines_takes_about_30_ms() {
         let lines: Vec<&str> = lines.iter().copied().cycle().take(5000).collect();
         std::fs::write(dir.join(&file), lines.join("\n")).unwrap();
         // The goal is 30 ms. GitHub's machines differ by half in speed, and only
-        // the faster ones reach it, apart from C, C++, Kotlin and Swift, where
-        // building the syntax tree alone takes about 25 ms. The limits leave
+        // the faster ones reach it, apart from languages where building the
+        // syntax tree alone takes longer. There, the slower machines take up to
+        // 57 ms for C++, 87 ms for Kotlin and 116 ms for Swift. The limits leave
         // room for that, and still show when an outline gets much slower.
-        let is_slow = ["c", "cpp", "kt", "swift"].contains(&name);
-        let limit = Duration::from_millis(if is_slow { 90 } else { 60 });
+        let limit = Duration::from_millis(match name {
+            "c" | "cpp" => 90,
+            "kt" | "swift" => 180,
+            _ => 60,
+        });
         let measure = || p95(&dir, &["outline", &file]);
         let mut time = measure();
         if time >= limit {
