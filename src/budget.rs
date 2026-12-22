@@ -37,6 +37,9 @@ pub fn clip_line(line: &str, max_chars: usize) -> ClippedLine<'_> {
     }
 }
 
+/// Characters the truncation marker can take, with room to spare.
+const MARKER_ROOM: usize = 64;
+
 /// Shortens `text` to at most `max_chars` characters by replacing its middle
 /// with `...`. Meant for paths in headers, where both ends matter.
 pub fn elide_middle(text: &str, max_chars: usize) -> Cow<'_, str> {
@@ -79,6 +82,21 @@ impl Budget {
         }
     }
 
+    /// A budget for reading on inside one line: the line limit does not apply.
+    pub fn without_line_limit(config: &Config) -> Self {
+        Self {
+            max_line_len: usize::MAX,
+            ..Self::new(config)
+        }
+    }
+
+    /// How much of a line `admit_head` needs to see. A reader keeps this many
+    /// characters and only counts the others, so a huge line takes no memory.
+    pub fn head_chars(&self) -> usize {
+        self.max_line_len
+            .min(self.max_chars.saturating_add(MARKER_ROOM))
+    }
+
     /// Returns the line to print, or `None` once the budget is spent. After the
     /// first `None` every call returns `None`, so output never skips a long
     /// line and resumes at a shorter one.
@@ -90,11 +108,27 @@ impl Budget {
     /// Call this only for lines that exist: a refused line marks the output as
     /// truncated.
     pub fn admit<'a>(&mut self, prefix_chars: usize, line: &'a str) -> Option<ClippedLine<'a>> {
+        self.admit_head(prefix_chars, line, 0)
+    }
+
+    /// Like `admit`, for a line of which only the first `head_chars()`
+    /// characters were kept and `dropped_chars` more were counted.
+    pub fn admit_head<'a>(
+        &mut self,
+        prefix_chars: usize,
+        head: &'a str,
+        dropped_chars: usize,
+    ) -> Option<ClippedLine<'a>> {
         if self.exhausted {
             self.truncated = true;
             return None;
         }
-        let mut shown = clip_line(line, self.max_line_len);
+        let clip = |max_chars| {
+            let mut shown = clip_line(head, max_chars);
+            shown.truncated_chars += dropped_chars;
+            shown
+        };
+        let mut shown = clip(self.max_line_len);
         let cost_of = |shown: ClippedLine| prefix_chars + shown.to_string().chars().count() + 1;
         let mut cost = cost_of(shown);
         if self.used == 0 && cost > self.max_chars {
@@ -102,10 +136,10 @@ impl Budget {
             // Reserve the marker at its widest: every character truncated.
             let marker = ClippedLine {
                 text: "",
-                truncated_chars: line.chars().count(),
+                truncated_chars: head.chars().count() + dropped_chars,
             };
             let room = self.max_chars.saturating_sub(cost_of(marker)).max(1);
-            let fitted = clip_line(line, room.min(self.max_line_len));
+            let fitted = clip(room.min(self.max_line_len));
             // Clipping a short line can cost more than showing it whole.
             if cost_of(fitted) < cost {
                 shown = fitted;
@@ -246,6 +280,28 @@ mod tests {
         assert_eq!(shown, "abc... [truncated 3 chars]");
         assert_eq!(budget.used(), shown.len() + 1);
         assert!(budget.is_truncated() && !budget.is_exhausted());
+    }
+
+    #[test]
+    fn a_counted_tail_gives_the_same_result_as_the_whole_line() {
+        let line = "漢x".repeat(500);
+        for (max_chars, max_line_len) in [(1, 300), (50, 300), (400, 300), (5000, 7), (90, 1)] {
+            for limited in [true, false] {
+                let config = budget(max_chars, max_line_len);
+                let new = || Budget {
+                    max_line_len: if limited { max_line_len } else { usize::MAX },
+                    ..config
+                };
+                let kept = clip_line(&line, new().head_chars());
+                let (mut whole, mut counted) = (new(), new());
+                assert_eq!(
+                    counted.admit_head(7, kept.text, kept.truncated_chars),
+                    whole.admit(7, &line),
+                );
+                assert_eq!(counted.used(), whole.used());
+                assert_eq!(counted.is_exhausted(), whole.is_exhausted());
+            }
+        }
     }
 
     #[test]

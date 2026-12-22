@@ -1,0 +1,206 @@
+//! Commands that continue a truncated read.
+
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
+
+use crate::config::Overrides;
+
+/// Where hidden text starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Resume {
+    /// At a whole line. `end` repeats the last line that was asked for.
+    Line { start: usize, end: Option<usize> },
+    /// Inside one line.
+    Column { line: usize, col: usize },
+}
+
+impl Resume {
+    /// The argument vector, starting with `ard`. Limits given as options are
+    /// repeated; those from the environment still apply by themselves.
+    pub fn args(&self, path: &Path, limits: &Overrides) -> Vec<OsString> {
+        let mut args: Vec<OsString> = vec!["ard".into(), "read".into(), operand(path)];
+        let mut option = |name: &str, value: usize| {
+            args.push(name.into());
+            args.push(value.to_string().into());
+        };
+        let mut max_line_len = None;
+        match *self {
+            Self::Line { start, end } => {
+                option("-s", start);
+                if let Some(end) = end {
+                    option("-e", end);
+                }
+                max_line_len = limits.max_line_len;
+            }
+            Self::Column { line, col } => {
+                option("-s", line);
+                option("--col", col);
+            }
+        }
+        if let Some(max_chars) = limits.max_chars {
+            option("--max-chars", max_chars.get());
+        }
+        if let Some(max_line_len) = max_line_len {
+            option("--max-line-len", max_line_len.get());
+        }
+        args
+    }
+}
+
+/// Keeps a path that starts with a dash from being read as an option.
+fn operand(path: &Path) -> OsString {
+    if path.as_os_str().as_encoded_bytes().starts_with(b"-") {
+        Path::new(".").join(path).into()
+    } else {
+        path.into()
+    }
+}
+
+/// Joins arguments into a command line that can be pasted into a shell.
+/// Returns `None` if an argument cannot be written as text.
+#[cfg(not(windows))]
+pub fn command_line(args: &[OsString]) -> Option<String> {
+    let quoted: Vec<String> = args.iter().map(|arg| quote(arg)).collect();
+    Some(quoted.join(" "))
+}
+
+/// Quotes for sh, bash and zsh.
+#[cfg(not(windows))]
+fn quote(arg: &OsStr) -> String {
+    let is_plain = |c: char| c.is_alphanumeric() || "_-./:@%+=,".contains(c);
+    match arg.to_str() {
+        Some(text) if !text.is_empty() && text.chars().all(is_plain) => text.to_owned(),
+        Some(text) => format!("'{}'", text.replace('\'', r"'\''")),
+        // Not UTF-8: spell out the bytes, which bash and zsh understand.
+        None => {
+            let escape = |byte: &u8| match byte {
+                b'\'' | b'\\' => format!("\\{}", char::from(*byte)),
+                b' '..=b'~' => char::from(*byte).to_string(),
+                _ => format!("\\{byte:03o}"),
+            };
+            let bytes = arg.as_encoded_bytes();
+            format!("$'{}'", bytes.iter().map(escape).collect::<String>())
+        }
+    }
+}
+
+#[cfg(windows)]
+pub fn command_line(args: &[OsString]) -> Option<String> {
+    let quoted: Option<Vec<String>> = args.iter().map(|arg| quote(arg)).collect();
+    Some(quoted?.join(" "))
+}
+
+/// Double quotes work in cmd, PowerShell and Git Bash, which would drop bare
+/// backslashes. The last two expand `$` and backticks there, so such a path
+/// gets single quotes, which cmd does not know.
+#[cfg(windows)]
+fn quote(arg: &OsStr) -> Option<String> {
+    let text = arg.to_str()?;
+    let is_plain = |c: char| c.is_alphanumeric() || "_-./:+".contains(c);
+    Some(if !text.is_empty() && text.chars().all(is_plain) {
+        text.to_owned()
+    } else if text.contains(['$', '`']) && !text.contains('\'') {
+        format!("'{text}'")
+    } else {
+        format!("\"{text}\"")
+    })
+}
+
+/// The arguments as strings for JSON, or `None` if one is not valid Unicode:
+/// a command with a mangled path would only fail.
+pub fn json_args(args: &[OsString]) -> Option<Vec<String>> {
+    args.iter()
+        .map(|arg| arg.to_str().map(str::to_owned))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(path: &str, resume: Resume, limits: &Overrides) -> String {
+        command_line(&resume.args(Path::new(path), limits)).unwrap()
+    }
+
+    #[test]
+    fn commands_follow_the_documented_form() {
+        let none = Overrides::default();
+        let lines = |end| Resume::Line { start: 201, end };
+        let column = || Resume::Column { line: 1, col: 301 };
+        assert_eq!(
+            line("src/a.rs", lines(None), &none),
+            "ard read src/a.rs -s 201"
+        );
+        assert_eq!(
+            line("src/a.rs", lines(Some(900)), &none),
+            "ard read src/a.rs -s 201 -e 900"
+        );
+        assert_eq!(
+            line("bundle.min.js", column(), &none),
+            "ard read bundle.min.js -s 1 --col 301"
+        );
+        let limits = Overrides {
+            max_chars: 500.try_into().ok(),
+            max_line_len: 80.try_into().ok(),
+            max_matches: None,
+        };
+        assert_eq!(
+            line("a", lines(None), &limits),
+            "ard read a -s 201 --max-chars 500 --max-line-len 80"
+        );
+        assert_eq!(
+            line("a", column(), &limits),
+            "ard read a -s 1 --col 301 --max-chars 500"
+        );
+    }
+
+    #[test]
+    fn a_path_that_looks_like_an_option_gets_a_prefix() {
+        let args = Resume::Line {
+            start: 2,
+            end: None,
+        }
+        .args(Path::new("-s"), &Overrides::default());
+        assert_eq!(Path::new(&args[2]), Path::new(".").join("-s"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sh_gets_back_every_quoted_argument() {
+        use std::os::unix::ffi::OsStrExt;
+        let names = [
+            "a b.rs",
+            "it's $HOME `id` \"x\" \\n",
+            "~",
+            "*",
+            "漢 字.rs",
+            "two\nlines",
+            "a&b;c|d",
+            "#x",
+            "",
+        ];
+        for name in names {
+            let script = format!("printf %s {}", quote(OsStr::new(name)));
+            let output = std::process::Command::new("sh")
+                .args(["-c", &script])
+                .output()
+                .unwrap();
+            assert_eq!(output.stdout, name.as_bytes(), "{script}");
+        }
+        assert_eq!(quote(OsStr::from_bytes(b"a'\\\xff1 ")), r"$'a\'\\\3771 '");
+        assert_eq!(quote(OsStr::new("目录/a.rs")), "目录/a.rs");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_are_quoted_for_the_common_shells() {
+        for (name, quoted) in [
+            ("src/a.rs", "src/a.rs"),
+            (r"src\a.rs", r#""src\a.rs""#),
+            ("a b.rs", r#""a b.rs""#),
+            ("$x.rs", "'$x.rs'"),
+        ] {
+            assert_eq!(quote(OsStr::new(name)).unwrap(), quoted);
+        }
+    }
+}

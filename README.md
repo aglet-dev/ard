@@ -3,12 +3,42 @@
 Agent Read: a command-line tool that lets AI agents read code within a fixed
 character budget.
 
-**Status: in development.** The foundation is in place (options, environment
-variables, output budget, JSON envelope, exit codes). No command is implemented
-yet; each one reports that and exits with code 2.
+**Status: in development.** `ard read` works. The other commands of the 1.0
+interface report that they are not implemented and exit with code 2.
+
+## Reading
+
+```console
+$ ard src/budget.rs -s 40 --max-chars 150
+src/budget.rs | lines 40-42 of 315 | 273 remaining | utf-8 | truncated
+  40 | /// Characters the truncation marker can take, with room to spare.
+  41 | const MARKER_ROOM: usize = 64;
+  42 | 
+next: ard read src/budget.rs -s 43 --max-chars 150
+```
 
 `ard <file>` is short for `ard read <file>`. A command name always wins, so a
 file called `search` is read with `ard ./search`.
+
+| Option | Meaning |
+| :-- | :-- |
+| `-s START` | First line, 1 by default |
+| `-e END` | Last line, included |
+| `-n LIMIT` | Number of lines, instead of `-e` |
+| `--col N` | Only line `START`, from column `N` on, without the line limit |
+| `--json` | One JSON object, with the next command as an argument array |
+
+- Output stops at a line boundary when the budget is spent. `next:` is the
+  command that continues it. Limits given as options are repeated in it.
+- A line over the line limit is cut and marked in place, and reading goes on.
+  `rest of line N:` is the command for the first such line if `next:` is not.
+  In JSON, a cut line has a `truncated_chars` above 0.
+- UTF-8, and UTF-16 with a byte order mark, are recognized. Any other text is
+  decoded with a guessed encoding, marked `(guessed)`.
+- Invalid bytes in text that is otherwise UTF-8 are shown as U+FFFD, and the
+  header gives their number. In JSON it is `replacements`.
+- A file with a NUL byte in its first 4 KB is refused as binary.
+- Files are streamed, so memory use does not depend on their size.
 
 ## Exit codes
 
@@ -36,4 +66,5 @@ default. Values must be whole numbers of at least 1.
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
+cargo test --release --locked --test performance -- --ignored --nocapture
 ```

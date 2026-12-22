@@ -1,20 +1,30 @@
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
 
 use ard::config::{self, Config, OnInvalid, Overrides};
 use ard::model::{Envelope, Error, ErrorCode, ExitCode};
+use ard::reader::{self, Selection};
+use ard::similar;
 use clap::{CommandFactory, Parser};
+
+const COMMANDS: [&str; 2] = ["read", "help"];
 
 /// Commands of the 1.0 interface that this build does not implement yet.
 /// Each one moves to a variant of `Command` when it is written.
-const PLANNED: [&str; 10] = [
-    "read", "outline", "symbol", "search", "batch", "pack", "mcp", "shims", "exec", "env",
+const PLANNED: [&str; 9] = [
+    "outline", "symbol", "search", "batch", "pack", "mcp", "shims", "exec", "env",
 ];
 
 /// Read code within a fixed character budget.
 #[derive(Parser)]
-#[command(version, arg_required_else_help = true)]
+#[command(
+    version,
+    arg_required_else_help = true,
+    after_help = "'ard <FILE>' is short for 'ard read <FILE>'. A command name wins over a file of\n\
+        that name; read such a file with 'ard ./<FILE>'."
+)]
 struct Cli {
     /// Print the result as one JSON object
     #[arg(long, global = true)]
@@ -34,8 +44,53 @@ struct Cli {
 
 #[derive(clap::Subcommand)]
 enum Command {
+    /// Print lines of a text file, numbered
+    #[command(after_help = "\
+        Output that does not fit the budget ends with the command that continues it.\n\
+        Files that are not UTF-8 or UTF-16 with a byte order mark are decoded with a\n\
+        guessed encoding, which the header names. Invalid bytes in UTF-8 text are\n\
+        replaced by U+FFFD and counted in the header. Binary files are refused.")]
+    Read(ReadArgs),
     #[command(external_subcommand)]
     Planned(Vec<OsString>),
+}
+
+#[derive(clap::Args)]
+struct ReadArgs {
+    /// Path of a regular file
+    file: PathBuf,
+
+    /// First line [default: 1]
+    #[arg(short, value_name = "START", value_parser = config::parse_limit)]
+    start: Option<NonZeroUsize>,
+
+    /// Last line, included
+    #[arg(short, value_name = "END", value_parser = config::parse_limit)]
+    end: Option<NonZeroUsize>,
+
+    /// Number of lines, instead of -e
+    #[arg(short = 'n', value_name = "LIMIT", value_parser = config::parse_limit)]
+    #[arg(conflicts_with = "end")]
+    limit: Option<NonZeroUsize>,
+
+    /// Print only line START, from column N on, without the line limit
+    #[arg(long, value_name = "N", value_parser = config::parse_limit)]
+    #[arg(requires = "start", conflicts_with_all = ["end", "limit"])]
+    col: Option<NonZeroUsize>,
+}
+
+impl ReadArgs {
+    fn selection(&self) -> Selection {
+        let start = self.start.map_or(1, NonZeroUsize::get);
+        if let Some(col) = self.col {
+            let col = col.get();
+            return Selection::Column { line: start, col };
+        }
+        let last_of = |limit: NonZeroUsize| start.saturating_add(limit.get() - 1);
+        let end = self.end.map(NonZeroUsize::get);
+        let end = end.or(self.limit.map(last_of));
+        Selection::Lines { start, end }
+    }
 }
 
 struct Failure {
@@ -44,46 +99,72 @@ struct Failure {
 }
 
 fn main() -> std::process::ExitCode {
-    let args = expand_shorthand(std::env::args_os().collect());
+    let mut args = std::env::args_os().collect();
+    let command = name_command(&mut args);
     let json = wants_json(&args);
-    let cli = match Cli::try_parse_from(&args) {
-        Ok(cli) => cli,
-        Err(error) => return report_parse_error(&error, json).into(),
+    let result = match command {
+        CommandName::Mistyped(error) => Err(Failure {
+            command: Some("read"),
+            error,
+        }),
+        CommandName::Known(name) => match Cli::try_parse_from(&args) {
+            Ok(cli) => run(&cli).map_err(|error| Failure {
+                command: name,
+                error,
+            }),
+            Err(error) => return report_parse_error(&error, name, json).into(),
+        },
     };
-    let code = match run(&cli) {
+    let code = match result {
         Ok(output) => emit(io::stdout(), &output, ExitCode::Success),
         Err(failure) => report_failure(failure, json),
     };
     code.into()
 }
 
-fn run(cli: &Cli) -> Result<String, Failure> {
-    let Command::Planned(args) = &cli.command;
-    let command = PLANNED.into_iter().find(|name| args[0] == *name);
-
-    let overrides = Overrides {
+fn run(cli: &Cli) -> Result<String, Error> {
+    let limits = Overrides {
         max_chars: cli.max_chars,
         max_line_len: cli.max_line_len,
         max_matches: None,
     };
-    Config::resolve(&overrides, OnInvalid::Reject, |name| std::env::var_os(name))
-        .map_err(|error| Failure { command, error })?;
-
-    Err(Failure {
-        command,
-        error: Error::new(
+    let config = Config::resolve(&limits, OnInvalid::Reject, |name| std::env::var_os(name))?;
+    match &cli.command {
+        Command::Read(args) => {
+            if args.file == Path::new("-") {
+                return Err(Error::new(
+                    ErrorCode::Usage,
+                    "standard input cannot be read; use './-' for a file called '-'",
+                ));
+            }
+            let reading = reader::read(&args.file, args.selection(), &config)?;
+            Ok(if cli.json {
+                reading.to_envelope(&args.file, &limits).to_json() + "\n"
+            } else {
+                reading.to_text(&args.file, &limits)
+            })
+        }
+        Command::Planned(args) => Err(Error::new(
             ErrorCode::Usage,
             format!("'{}' is not implemented in this build", args[0].display()),
-        ),
-    })
+        )),
+    }
 }
 
-/// Turns `ard <file> ...` into `ard read <file> ...`, so that both are parsed
-/// the same way. A command name always wins over a file of that name.
+enum CommandName {
+    /// `None` when the arguments hold no positional.
+    Known(Option<&'static str>),
+    /// Neither a command nor an existing file, but close to a command.
+    Mistyped(Error),
+}
+
+/// Finds the command, and turns `ard <file> ...` into `ard read <file> ...`,
+/// so that both are parsed the same way. A command name always wins over a
+/// file of that name.
 ///
 /// This runs before clap because clap rejects a non-UTF-8 name in the command
 /// position, and file names may be exactly that.
-fn expand_shorthand(mut args: Vec<OsString>) -> Vec<OsString> {
+fn name_command(args: &mut Vec<OsString>) -> CommandName {
     let cli = Cli::command();
     let takes_value = |arg: &OsStr| {
         let name = arg.to_str().and_then(|arg| arg.strip_prefix("--"));
@@ -95,15 +176,35 @@ fn expand_shorthand(mut args: Vec<OsString>) -> Vec<OsString> {
     let mut index = 1;
     while let Some(arg) = args.get(index) {
         let is_option = arg.as_encoded_bytes().starts_with(b"-") && arg != "-" && arg != "--";
-        if !is_option {
-            if !PLANNED.iter().any(|name| arg == name) {
-                args.insert(index, "read".into());
-            }
-            break;
+        if is_option {
+            index += if takes_value(arg) { 2 } else { 1 };
+            continue;
         }
-        index += if takes_value(arg) { 2 } else { 1 };
+        let mut names = COMMANDS.into_iter().chain(PLANNED);
+        if let Some(name) = names.find(|name| arg == name) {
+            return CommandName::Known(Some(name));
+        }
+        if let Some(error) = mistyped_command(arg) {
+            return CommandName::Mistyped(error);
+        }
+        args.insert(index, "read".into());
+        return CommandName::Known(Some("read"));
     }
-    args
+    CommandName::Known(None)
+}
+
+/// Checked before parsing: `ard outlin a.rs` would otherwise be an unexpected
+/// second file.
+fn mistyped_command(arg: &OsStr) -> Option<Error> {
+    let name = arg.to_str()?;
+    let command = similar::closest(name, COMMANDS.into_iter().chain(PLANNED))?;
+    let missing = std::fs::symlink_metadata(name).err()?;
+    (missing.kind() == io::ErrorKind::NotFound).then(|| {
+        Error::new(
+            ErrorCode::Io,
+            format!("no file or command is called '{name}'; did you mean 'ard {command}'?"),
+        )
+    })
 }
 
 /// Whether `--json` was given, read from the raw arguments: usage errors must
@@ -116,7 +217,7 @@ fn wants_json(args: &[OsString]) -> bool {
 }
 
 /// Handles clap's early exits: `--help`, `--version` and usage errors.
-fn report_parse_error(error: &clap::Error, json: bool) -> ExitCode {
+fn report_parse_error(error: &clap::Error, command: Option<&'static str>, json: bool) -> ExitCode {
     let text = error.render().to_string();
     if !error.use_stderr() {
         return emit(io::stdout(), &text, ExitCode::Success);
@@ -133,7 +234,7 @@ fn report_parse_error(error: &clap::Error, json: bool) -> ExitCode {
         .unwrap_or(message);
     report_failure(
         Failure {
-            command: None,
+            command,
             error: Error::new(ErrorCode::Usage, message.trim()),
         },
         json,
