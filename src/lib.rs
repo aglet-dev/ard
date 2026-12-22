@@ -6,4 +6,5 @@ pub mod encoding;
 pub mod model;
 pub mod reader;
 pub mod resume;
+pub mod shim;
 pub mod similar;

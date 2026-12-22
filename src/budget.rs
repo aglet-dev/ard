@@ -119,27 +119,34 @@ impl Budget {
         head: &'a str,
         dropped_chars: usize,
     ) -> Option<ClippedLine<'a>> {
+        let chars = head.chars().count() + dropped_chars;
+        let shown = self.admit_chars(prefix_chars, chars)?;
+        let mut line = clip_line(head, shown);
+        line.truncated_chars += dropped_chars;
+        Some(line)
+    }
+
+    /// Like `admit`, for a line of `line_chars` characters. Returns how many of
+    /// them to show.
+    pub fn admit_chars(&mut self, prefix_chars: usize, line_chars: usize) -> Option<usize> {
         if self.exhausted {
             self.truncated = true;
             return None;
         }
-        let clip = |max_chars| {
-            let mut shown = clip_line(head, max_chars);
-            shown.truncated_chars += dropped_chars;
-            shown
+        let cost_of = |shown: usize| {
+            let marker = ClippedLine {
+                text: "",
+                truncated_chars: line_chars - shown,
+            };
+            prefix_chars + shown + marker.to_string().len() + 1
         };
-        let mut shown = clip(self.max_line_len);
-        let cost_of = |shown: ClippedLine| prefix_chars + shown.to_string().chars().count() + 1;
+        let mut shown = line_chars.min(self.max_line_len);
         let mut cost = cost_of(shown);
         if self.used == 0 && cost > self.max_chars {
             self.exhausted = true;
             // Reserve the marker at its widest: every character truncated.
-            let marker = ClippedLine {
-                text: "",
-                truncated_chars: head.chars().count() + dropped_chars,
-            };
-            let room = self.max_chars.saturating_sub(cost_of(marker)).max(1);
-            let fitted = clip(room.min(self.max_line_len));
+            let room = self.max_chars.saturating_sub(cost_of(0)).max(1);
+            let fitted = room.min(shown);
             // Clipping a short line can cost more than showing it whole.
             if cost_of(fitted) < cost {
                 shown = fitted;
@@ -153,7 +160,7 @@ impl Budget {
             return None;
         }
         self.used = used;
-        self.truncated |= shown.truncated_chars > 0;
+        self.truncated |= shown < line_chars;
         Some(shown)
     }
 

@@ -1,21 +1,37 @@
+mod shim_calls;
+
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::process::exit;
 
 use ard::config::{self, Config, OnInvalid, Overrides};
 use ard::model::{Envelope, Error, ErrorCode, ExitCode};
 use ard::reader::{self, Selection};
+use ard::shim::{self, install};
 use ard::similar;
 use clap::{CommandFactory, Parser};
 
-const COMMANDS: [&str; 2] = ["read", "help"];
+const COMMANDS: [&str; 5] = ["read", "shims", "exec", "env", "help"];
+
+/// Leads the calls that the files in a shim directory make. Not documented,
+/// and unlikely as a file name.
+const INTERNAL: &str = "__shim";
+
+/// Runs before the Rust runtime changes what a shim has to pass on.
+#[cfg(unix)]
+#[used]
+#[cfg_attr(not(target_vendor = "apple"), unsafe(link_section = ".init_array"))]
+#[cfg_attr(
+    target_vendor = "apple",
+    unsafe(link_section = "__DATA,__mod_init_func")
+)]
+static AT_STARTUP: extern "C" fn() = shim::sys::note_startup_state;
 
 /// Commands of the 1.0 interface that this build does not implement yet.
 /// Each one moves to a variant of `Command` when it is written.
-const PLANNED: [&str; 9] = [
-    "outline", "symbol", "search", "batch", "pack", "mcp", "shims", "exec", "env",
-];
+const PLANNED: [&str; 6] = ["outline", "symbol", "search", "batch", "pack", "mcp"];
 
 /// Read code within a fixed character budget.
 #[derive(Parser)]
@@ -51,6 +67,44 @@ enum Command {
         guessed encoding, which the header names. Invalid bytes in UTF-8 text are\n\
         replaced by U+FFFD and counted in the header. Binary files are refused.")]
     Read(ReadArgs),
+
+    /// Create stand-ins for sed, cat, head, tail and grep
+    #[command(after_help = "\
+        A stand-in prints like 'ard read' where its output goes straight to the caller\n\
+        of 'ard exec', and runs the system command everywhere else. Nothing outside DIR\n\
+        is changed, and no file that ard did not create is replaced. Run it again after\n\
+        an update.")]
+    Shims {
+        /// Directory for the stand-ins, such as ~/.ard/shims
+        dir: PathBuf,
+
+        /// Only check that they are complete and from this version
+        #[arg(long)]
+        check: bool,
+    },
+
+    /// Run a command with the stand-ins active
+    #[command(after_help = "\
+        For programs that run every command of an agent through one command line:\n\
+        ard exec -- bash -c \"$COMMAND\"")]
+    Exec {
+        /// Directory made by 'ard shims' [env: ARD_SHIM_DIR] [default: ~/.ard/shims]
+        #[arg(long, value_name = "DIR")]
+        shims: Option<PathBuf>,
+
+        /// Command and its arguments
+        #[arg(last = true, required = true)]
+        command: Vec<OsString>,
+    },
+
+    /// Print shell commands that activate the stand-ins for bash -c
+    #[command(after_help = "\
+        For agents that run every command with 'bash -c'. Before starting one:\n\
+        eval \"$(ard env ~/.ard/shims)\"")]
+    Env {
+        /// Directory made by 'ard shims'
+        dir: PathBuf,
+    },
     #[command(external_subcommand)]
     Planned(Vec<OsString>),
 }
@@ -99,7 +153,13 @@ struct Failure {
 }
 
 fn main() -> std::process::ExitCode {
-    let mut args = std::env::args_os().collect();
+    let mut args: Vec<OsString> = std::env::args_os().collect();
+    if let Some(name) = args.first().and_then(|arg0| shim::invoked_as(arg0)) {
+        exit(shim_calls::run_shim(name, &args));
+    }
+    if args.get(1).is_some_and(|arg| arg == INTERNAL) {
+        exit(shim_calls::run_internal(&args[2..]));
+    }
     let command = name_command(&mut args);
     let json = wants_json(&args);
     let result = match command {
@@ -116,21 +176,22 @@ fn main() -> std::process::ExitCode {
         },
     };
     let code = match result {
-        Ok(output) => emit(io::stdout(), &output, ExitCode::Success),
+        Ok(output) => emit(io::stdout(), output, ExitCode::Success),
         Err(failure) => report_failure(failure, json),
     };
     code.into()
 }
 
-fn run(cli: &Cli) -> Result<String, Error> {
+fn run(cli: &Cli) -> Result<Vec<u8>, Error> {
     let limits = Overrides {
         max_chars: cli.max_chars,
         max_line_len: cli.max_line_len,
         max_matches: None,
     };
-    let config = Config::resolve(&limits, OnInvalid::Reject, |name| std::env::var_os(name))?;
     match &cli.command {
         Command::Read(args) => {
+            let env = |name: &str| std::env::var_os(name);
+            let config = Config::resolve(&limits, OnInvalid::Reject, env)?;
             if args.file == Path::new("-") {
                 return Err(Error::new(
                     ErrorCode::Usage,
@@ -139,16 +200,50 @@ fn run(cli: &Cli) -> Result<String, Error> {
             }
             let reading = reader::read(&args.file, args.selection(), &config)?;
             Ok(if cli.json {
-                reading.to_envelope(&args.file, &limits).to_json() + "\n"
+                json_line(&reading.to_envelope(&args.file, &limits))
             } else {
-                reading.to_text(&args.file, &limits)
+                reading.to_text(&args.file, &limits).into()
             })
+        }
+        Command::Shims { dir, check } => {
+            let report = if *check {
+                install::check(dir)?
+            } else {
+                install::install(dir)?
+            };
+            Ok(if cli.json {
+                json_line(&Envelope::success("shims", report))
+            } else {
+                let state = if *check { "up to date" } else { "ready" };
+                format!("{} | {state} | ard {}\n", report.dir, report.version).into()
+            })
+        }
+        Command::Env { dir } => {
+            let activation = install::activation(dir)?;
+            Ok(if cli.json {
+                json_line(&Envelope::success("env", activation.to_json()))
+            } else {
+                activation.to_shell()
+            })
+        }
+        Command::Exec { shims, command } => {
+            let (error, code) = install::exec(shims.as_deref(), &limits, command);
+            let failure = Failure {
+                command: Some("exec"),
+                error,
+            };
+            report_failure(failure, cli.json);
+            exit(code);
         }
         Command::Planned(args) => Err(Error::new(
             ErrorCode::Usage,
             format!("'{}' is not implemented in this build", args[0].display()),
         )),
     }
+}
+
+fn json_line<T: serde::Serialize>(envelope: &Envelope<T>) -> Vec<u8> {
+    (envelope.to_json() + "\n").into()
 }
 
 enum CommandName {
@@ -245,17 +340,17 @@ fn report_failure(failure: Failure, json: bool) -> ExitCode {
     let code = failure.error.code.exit_code();
     if json {
         let output = Envelope::failure(failure.command, failure.error).to_json();
-        emit(io::stdout(), &format!("{output}\n"), code)
+        emit(io::stdout(), output + "\n", code)
     } else {
-        emit(io::stderr(), &format!("error: {}\n", failure.error), code)
+        emit(io::stderr(), format!("error: {}\n", failure.error), code)
     }
 }
 
 /// Writes `text` and returns `code`. A reader that closed the pipe early has
 /// what it wanted, so that is not an error; any other failed write is.
-fn emit(mut stream: impl Write, text: &str, code: ExitCode) -> ExitCode {
+fn emit(mut stream: impl Write, text: impl AsRef<[u8]>, code: ExitCode) -> ExitCode {
     match stream
-        .write_all(text.as_bytes())
+        .write_all(text.as_ref())
         .and_then(|()| stream.flush())
     {
         Ok(()) => code,
