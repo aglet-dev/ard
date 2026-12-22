@@ -12,7 +12,8 @@ use crate::encoding::{self, TextEncoding};
 /// Files up to this size are searched in one piece. Larger ones are streamed,
 /// so memory grows with their longest line only.
 const WHOLE_FILE_BYTES: usize = 1024 * 1024;
-/// Text collected from a streamed file before it is searched.
+/// Text that is searched at once, extended to the next line break. A pattern
+/// may look at the whole block again for every match, so it must not be large.
 const BLOCK_BYTES: usize = 64 * 1024;
 
 /// What to look for, and how much of it to keep.
@@ -129,7 +130,12 @@ impl Needle {
             && let Ok(text) = std::str::from_utf8(buffer)
         {
             let mut scanner = Scanner::new(self);
-            scanner.block(text.strip_prefix('\u{FEFF}').unwrap_or(text));
+            let mut rest = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+            while !rest.is_empty() && !scanner.is_full() {
+                let (block, after) = rest.split_at(first_block(rest));
+                scanner.block(block);
+                rest = after;
+            }
             let lines = scanner.lines;
             return Ok(Scanned::Text { encoding, lines });
         }
@@ -173,6 +179,14 @@ impl Needle {
         scanner.block(&pending);
         Ok(decoded.map(|_| scanner.lines))
     }
+}
+
+/// Length of the first block of a text.
+fn first_block(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let rest = bytes.get(BLOCK_BYTES..).unwrap_or_default();
+    let end = rest.iter().position(|byte| *byte == b'\n');
+    end.map_or(text.len(), |index| BLOCK_BYTES + index + 1)
 }
 
 /// Takes in a text in blocks that end at line breaks.
