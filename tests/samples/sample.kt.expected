@@ -1,0 +1,108 @@
+40-40 const EARTH_RADIUS
+42-44 const DATABASE_NAME
+47-47 variable LocalUnits
+49-50 variable startedScreens
+52-52 type OnHike
+54-55 type Index
+57-63 annotation TimerThread
+65-67 annotation DevicePreviews
+69-72 enum Units
+74-101 enum Difficulty
+  84-87 const Difficulty::HARD
+    86-86 method Difficulty::HARD::label
+  90-90 method Difficulty::label
+  92-93 property Difficulty::isDemanding
+  95-100 object Difficulty::Companion
+    96-96 const Difficulty::Companion::DEFAULT
+    98-99 method Difficulty::Companion::parse
+103-112 class Meters
+  106-106 property Meters::kilometers
+  108-108 method Meters::plus
+  110-111 method Meters::compareTo
+114-132 class Position
+  120-131 method Position::distanceTo
+    124-127 function Position::distanceTo::half
+134-140 class Hike
+142-145 property Hike::length
+147-147 property List::newest
+149-149 function Hike::toEntity
+151-153 function HikeEntity::toHike
+155-156 function T::orElse
+158-158 function Map::Entry::describe
+160-162 function repeated
+164-164 class HikeEntity
+166-178 interface TrailResult
+  168-168 class TrailResult::Success
+  170-175 class TrailResult::Failure
+    171-174 property TrailResult::Failure::message
+  177-177 object TrailResult::Loading
+180-190 interface TrailStore
+  181-182 property TrailStore::hikes
+  184-185 property TrailStore::isReadOnly
+  187-187 method TrailStore::save
+  189-189 method TrailStore::delete
+192-199 interface HikeFilter
+  193-193 method HikeFilter::accepts
+  195-198 object HikeFilter::Factory
+    196-197 method HikeFilter::Factory::longerThan
+201-254 class Recorder
+  202-202 property Recorder::name
+  204-204 method Recorder::onPosition
+  209-214 property Recorder::state
+  219-221 property Recorder::elapsed
+  223-223 property Recorder::listeners
+  225-225 constructor Recorder::constructor
+  227-230 constructor Recorder::constructor
+  236-240 method Recorder::start
+  242-245 method Recorder::stop
+  247-247 enum Recorder::State
+  249-253 class Recorder::Session
+    250-252 method Recorder::Session::close
+257-289 class GpsRecorder
+  263-272 property GpsRecorder::callback
+    266-269 method GpsRecorder::callback::onFix
+    271-271 method GpsRecorder::callback::onLost
+  274-279 method GpsRecorder::onPosition
+  281-288 method GpsRecorder::listen
+    284-286 method GpsRecorder::listen::close
+291-299 interface PositionSource
+  292-292 method PositionSource::register
+  293-293 method PositionSource::unregister
+  295-298 interface PositionSource::Callback
+    296-296 method PositionSource::Callback::onFix
+    297-297 method PositionSource::Callback::onLost
+301-323 object MemoryStore
+  303-303 const MemoryStore::LIMIT
+  305-305 const MemoryStore::saved
+  308-308 const MemoryStore::hikes
+  310-311 property MemoryStore::size
+  313-316 method MemoryStore::save
+  318-322 method MemoryStore::delete
+325-330 object Routes
+  326-326 const Routes::HIKES
+  327-327 const Routes::HIKE
+  329-329 method Routes::hike
+332-336 class HikesUiState
+338-372 class HikesViewModel
+  349-360 property HikesViewModel::uiState
+  362-364 method HikesViewModel::search
+  366-366 method HikesViewModel::select
+  368-371 method HikesViewModel::delete
+374-396 class MainActivity
+  378-386 method MainActivity::onCreate
+  388-391 method MainActivity::onDestroy
+  393-395 object MainActivity::Companion
+    394-394 const MainActivity::Companion::TAG
+398-406 function TrailTheme
+408-424 function HikesRoute
+426-446 function HikesScreen
+448-461 function HikeRow
+  450-451 function HikeRow::Label
+463-466 function Modifier::warning
+468-474 function HikesPreview
+476-481 function HikeRowPreview
+483-498 class RecorderTest
+  487-492 method RecorderTest::stopping empties the track
+  494-497 class RecorderTest::FakeRecorder
+    496-496 method RecorderTest::FakeRecorder::onPosition
+500-515 function main
