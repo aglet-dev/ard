@@ -19,7 +19,7 @@ use crate::resume::{self, Resume, command_line, json_args};
 use crate::syntax;
 
 /// Header and hints share 500 characters, not counting paths in commands.
-const MAX_HEADER_PATH: usize = 120;
+pub(crate) const MAX_HEADER_PATH: usize = 120;
 
 /// What to read. Lines and columns start at 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,13 +190,7 @@ pub(crate) fn binary(path: &Path) -> Error {
 
 /// A path as headers show it: on one line and not too long.
 pub(crate) fn header_path(path: &str) -> String {
-    let escape = |c: char| {
-        // A line break in a file name must not break the header.
-        let escaped = c.is_control().then(|| c.escape_default());
-        let plain = escaped.is_none().then_some(c);
-        escaped.into_iter().flatten().chain(plain)
-    };
-    let escaped: String = path.chars().flat_map(escape).collect();
+    let escaped = on_one_line(path);
     elide_middle(&escaped, MAX_HEADER_PATH).into_owned()
 }
 
@@ -223,6 +217,18 @@ pub(crate) fn truncation_note(is_truncated: bool) -> &'static str {
 pub(crate) fn plural(count: usize, noun: &str) -> String {
     let ending = if count == 1 { "" } else { "s" };
     format!("{count} {noun}{ending}")
+}
+
+/// Escapes control characters: a line break in a file name must not break the
+/// header.
+pub(crate) fn on_one_line(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            let escaped = c.is_control().then(|| c.escape_default());
+            let plain = escaped.is_none().then_some(c);
+            escaped.into_iter().flatten().chain(plain)
+        })
+        .collect()
 }
 
 fn line_prefix(n: usize) -> String {

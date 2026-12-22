@@ -24,6 +24,8 @@ ruby = ["dep:tree-sitter-ruby"]
 chardetng = "1"
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 encoding_rs = "0.8"
+ignore = "0.4"
+regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tree-sitter = "0.27"

@@ -3,8 +3,8 @@
 Agent Read: a command-line tool that lets AI agents read code within a fixed
 character budget.
 
-**Status: early release.** `ard read`, `outline`, `symbol` and the shims work.
-`search`, `batch`, `pack` and `mcp` are planned: they report that they are not
+**Status: early release.** `ard read`, `outline`, `symbol`, `search` and the
+shims work. `batch`, `pack` and `mcp` are planned: they report that they are not
 implemented and exit with code 2. Release 0.1.0 has `read` and the shims only.
 
 ## Installing
@@ -140,6 +140,51 @@ src/budget.rs | method ClippedLine::fmt | lines 18-24 of 18-24 | utf-8 | not tru
 Each language is a Cargo feature, all on by default: `cargo build
 --no-default-features --features rust,python` makes a much smaller program.
 
+## Searching
+
+```console
+$ ard search 'fn admit' src -C 1 -m 2
+fn admit | src | matches 1-2 in 1 file | more results | truncated
+src/budget.rs
+ 109 -     /// truncated.
+ 110 |     pub fn admit<'a>(&mut self, prefix_chars: usize, line: &'a str) -> Option<ClippedLine<'a>> {
+ 111 -         self.admit_head(prefix_chars, line, 0)
+--
+ 115 -     /// characters were kept and `dropped_chars` more were counted.
+ 116 |     pub fn admit_head<'a>(
+ 117 -         &mut self,
+next: ard search 'fn admit' src -C 1 -m 2 --skip 2
+```
+
+`|` follows the number of a matching line, `-` that of a line of context.
+
+| Option | Meaning |
+| :-- | :-- |
+| `-C N` | Lines of context on each side of a match |
+| `-i` | Ignore case |
+| `-F` | The pattern is plain text |
+| `-m MAX` | Matching lines to print, over all files, 20 by default |
+| `--skip N` | Pass over the first `N` matching lines, as `next:` does |
+| `--no-ignore` | Search files that `.gitignore` and `.ignore` exclude, too |
+| `--hidden` | Search hidden files, too; `.git` only together with `--no-ignore` |
+
+- The pattern has the [syntax of the Rust regex
+  crate](https://docs.rs/regex/latest/regex/#syntax) and is matched against one
+  line at a time. **It differs from that of grep:** `foo|bar` finds either word,
+  and `foo\|bar` the text `foo|bar`. A pattern written for grep that finds nothing
+  or is not valid gets the translated command as a hint. There are no
+  backreferences and no look-around.
+- Results are in path order and the same on every run. The search ends once there
+  is enough to show, and `more results` means that at least one more match exists.
+- A match and its context are shown together or not at all. Only the first match
+  of an output gives up context if the budget is too small for it.
+- Where a match is far into a long line, the part around it is shown.
+- Files that are binary, hidden or excluded by ignore rules are left out, and
+  symbolic links are not followed. A file named as `PATH` is always searched.
+  Ignore rules hold outside of Git repositories as well.
+- In Git Bash on Windows, a pattern that starts with `/` is turned into a Windows
+  path before `ard` sees it. Write `[/]api` for `/api`.
+
 ## Shims
 
 Agents reach for `cat`, `sed`, `head`, `tail` and `grep` by habit. The shims
@@ -207,7 +252,7 @@ default. Values must be whole numbers of at least 1.
 | :-- | :-- | :-- |
 | `--max-chars` | `ARD_MAX_CHARS` | 12000 |
 | `--max-line-len` | `ARD_MAX_LINE_LEN` | 300 |
-| | `ARD_MAX_MATCHES` | 20 |
+| `-m` of `ard search` | `ARD_MAX_MATCHES` | 20 |
 
 ## Development
 
@@ -215,5 +260,5 @@ default. Values must be whole numbers of at least 1.
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
-cargo test --release --locked --test performance -- --ignored --nocapture
+cargo test --release --locked --test performance -- --ignored --nocapture --test-threads=1
 ```

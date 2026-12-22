@@ -9,6 +9,7 @@ pub mod outline;
 pub mod query;
 pub mod reader;
 pub mod resume;
+pub mod search;
 pub mod shim;
 pub mod similar;
 pub mod symbol;

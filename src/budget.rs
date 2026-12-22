@@ -62,7 +62,7 @@ pub fn elide_middle(text: &str, max_chars: usize) -> Cow<'_, str> {
 /// A line costs what it takes in text output: prefix, content, truncation
 /// marker and newline. JSON output uses the same cost, so both formats stop at
 /// the same line and suggest the same next command.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Budget {
     max_chars: usize,
     max_line_len: usize,
