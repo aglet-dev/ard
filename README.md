@@ -155,7 +155,7 @@ Each language is a Cargo feature, all on by default: `cargo build
 
 ```console
 $ ard search 'fn admit' src -C 1 -m 2
-fn admit | src | matches 1-2 in 1 file | more results | truncated
+fn admit | src | matches 1-2 of 4 in 1 of 2 files | 2 more results | truncated
 src/budget.rs
  109 -     /// truncated.
  110 |     pub fn admit<'a>(&mut self, prefix_chars: usize, line: &'a str) -> Option<ClippedLine<'a>> {
@@ -183,10 +183,15 @@ next: ard search 'fn admit' src -C 1 -m 2 --skip 2
   crate](https://docs.rs/regex/latest/regex/#syntax) and is matched against one
   line at a time. **It differs from that of grep:** `foo|bar` finds either word,
   and `foo\|bar` the text `foo|bar`. A pattern written for grep that finds nothing
-  or is not valid gets the translated command as a hint. There are no
-  backreferences and no look-around.
-- Results are in path order and the same on every run. The search ends once there
-  is enough to show, and `more results` means that at least one more match exists.
+  or is not valid gets the translated command as a hint, also if it mixes both, as
+  `foo \{\|bar \{` does. If the pattern found nothing, the translation is tried
+  first, and the hint says how many lines it finds. There are no backreferences and
+  no look-around.
+- Results are in path order and the same on every run. The first line gives the
+  total of matching lines and of files with a match, whether they are shown or not:
+  `matches 1-20 of 137 in 5 of 23 files | 117 more results`. With `--json` these are
+  `total_matches`, `total_files` and `remaining_matches`. Files that could not be
+  read are named at the end, and the total is then `at least` that number.
 - A match and its context are shown together or not at all. Only the first match
   of an output gives up context if the budget is too small for it.
 - Where a match is far into a long line, the part around it is shown.
