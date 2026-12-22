@@ -47,7 +47,7 @@ fn reading_200_lines_of_a_1_mb_file_takes_less_than_15_ms() {
 
 #[test]
 #[ignore = "measures time"]
-fn an_outline_of_5000_lines_takes_less_than_30_ms_but_60_for_c() {
+fn an_outline_of_5000_lines_takes_about_30_ms() {
     let dir = directory("performance_outline");
     let samples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/samples");
     let mut slow = Vec::new();
@@ -61,9 +61,12 @@ fn an_outline_of_5000_lines_takes_less_than_30_ms_but_60_for_c() {
         let lines: Vec<&str> = lines.collect();
         let lines: Vec<&str> = lines.iter().copied().cycle().take(5000).collect();
         std::fs::write(dir.join(&file), lines.join("\n")).unwrap();
-        // Building the syntax tree alone takes about 25 ms for these two.
+        // The goal is 30 ms. GitHub's machines differ by half in speed, and only
+        // the faster ones reach it, apart from C and C++, where building the
+        // syntax tree alone takes about 25 ms. The limits leave room for that,
+        // and still show when an outline gets much slower.
         let is_c = ["c", "cpp"].contains(&name);
-        let limit = Duration::from_millis(if is_c { 60 } else { 30 });
+        let limit = Duration::from_millis(if is_c { 90 } else { 60 });
         let measure = || p95(&dir, &["outline", &file]);
         let mut time = measure();
         if time >= limit {

@@ -50,9 +50,8 @@ impl Language {
             "js" | "jsx" | "mjs" | "cjs" => Self::JavaScript,
             "go" => Self::Go,
             "c" | "h" => Self::C,
-            "cc" | "cpp" | "cxx" | "c++" | "hh" | "hpp" | "hxx" | "h++" | "ipp" | "tpp" | "inl" => {
-                Self::Cpp
-            }
+            "cc" | "cpp" | "cxx" | "c++" | "hh" | "hpp" | "hxx" | "h++" | "ipp" | "tpp" | "tcc"
+            | "inl" => Self::Cpp,
             "java" => Self::Java,
             "cs" => Self::CSharp,
             "rb" | "rake" | "gemspec" | "ru" => Self::Ruby,
