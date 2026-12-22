@@ -6,7 +6,7 @@ use super::{Request, is_file_operand, number};
 use crate::reader::Selection;
 
 /// Lines that `head` and `tail` print by default.
-const DEFAULT_COUNT: usize = 10;
+const DEFAULT_COUNT: &str = "10";
 
 pub(super) fn request(command: &str, args: &[OsString]) -> Option<Request> {
     let (file, options) = args.split_last()?;
@@ -25,11 +25,20 @@ pub(super) fn request(command: &str, args: &[OsString]) -> Option<Request> {
         },
         "head" => Selection::Lines {
             start: 1,
-            end: Some(count(&options, true)?),
+            end: Some(number(count(&options)?)?),
         },
-        "tail" => Selection::Last {
-            count: count(&options, false)?,
-        },
+        "tail" => {
+            let count = count(&options)?;
+            match count.strip_prefix('+') {
+                Some(start) => Selection::Lines {
+                    start: number(start)?,
+                    end: None,
+                },
+                None => Selection::Last {
+                    count: number(count)?,
+                },
+            }
+        }
         _ => return None,
     };
     Some(Request {
@@ -38,17 +47,16 @@ pub(super) fn request(command: &str, args: &[OsString]) -> Option<Request> {
     })
 }
 
-/// `-n N`, `-nN` or, if `short` is allowed, `-N`.
-fn count(options: &[&str], short: bool) -> Option<usize> {
+/// The value of `-n N`, `-nN` or `-N`, as text.
+fn count<'a>(options: &[&'a str]) -> Option<&'a str> {
     match options {
         [] => Some(DEFAULT_COUNT),
-        ["-n", count] => number(count),
+        ["-n", count] => Some(count),
         [option] => {
             let option = option.strip_prefix('-')?;
             match option.strip_prefix('n') {
-                Some(count) => number(count),
-                None if short => number(option),
-                None => None,
+                Some(count) => Some(count),
+                None => Some(option).filter(|count| !count.starts_with('+')),
             }
         }
         _ => None,
@@ -72,6 +80,7 @@ mod tests {
     #[test]
     fn listed_forms_are_understood() {
         let lines = |end| Selection::Lines { start: 1, end };
+        let from = |start| Selection::Lines { start, end: None };
         for (line, expected) in [
             ("cat f", lines(None)),
             ("cat -n f", lines(None)),
@@ -82,6 +91,9 @@ mod tests {
             ("tail f", Selection::Last { count: 10 }),
             ("tail -n 25 f", Selection::Last { count: 25 }),
             ("tail -n25 f", Selection::Last { count: 25 }),
+            ("tail -25 f", Selection::Last { count: 25 }),
+            ("tail -n +25 f", from(25)),
+            ("tail -n+25 f", from(25)),
         ] {
             assert_eq!(ask(line), Some(expected), "{line}");
         }
@@ -114,8 +126,15 @@ mod tests {
             "head -v -n 5 f",
             "head --lines=5 f",
             "tail -f f",
-            "tail -n +5 f",
-            "tail -5 f",
+            "tail -n +0 f",
+            "tail -n ++5 f",
+            "tail -n + f",
+            "tail -n -5 f",
+            "tail -+5 f",
+            "tail -5f f",
+            "tail -5 f g",
+            "tail - f",
+            "tail -n f",
             "tail +5 f",
             "tail -c 10 f",
             "tail -F f",
