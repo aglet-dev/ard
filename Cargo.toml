@@ -1,6 +1,6 @@
 [package]
 name = "ard"
-version = "1.0.0-dev"
+version = "0.1.0"
 edition = "2024"
 description = "Read code within a fixed character budget, for AI agents"
 repository = "https://github.com/aglet-dev/ard"

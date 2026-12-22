@@ -3,8 +3,59 @@
 Agent Read: a command-line tool that lets AI agents read code within a fixed
 character budget.
 
-**Status: in development.** `ard read` and the shims work. The other commands of
-the 1.0 interface report that they are not implemented and exit with code 2.
+**Status: early release.** `ard read` and the shims work. `outline`, `symbol`,
+`search`, `batch`, `pack` and `mcp` are planned: they report that they are not
+implemented and exit with code 2.
+
+## Installing
+
+Download the package for your system from the
+[releases](https://github.com/aglet-dev/ard/releases). It holds one program that
+needs nothing else.
+
+| System | Package |
+| :-- | :-- |
+| Linux, x86_64 | `x86_64-unknown-linux-musl.tar.gz`, for every distribution |
+| macOS, Apple silicon | `aarch64-apple-darwin.tar.gz` |
+| macOS, Intel | `x86_64-apple-darwin.tar.gz` |
+| Windows, x86_64 | `x86_64-pc-windows-msvc.zip` |
+
+There is also a `x86_64-unknown-linux-gnu` package. It needs glibc 2.39, as in
+Ubuntu 24.04, and has no advantage otherwise.
+
+On Linux and macOS:
+
+```sh
+version=0.1.0
+target=x86_64-unknown-linux-musl   # or the one for your Mac
+url=https://github.com/aglet-dev/ard/releases/download/v$version
+curl -fLO "$url/ard-$version-$target.tar.gz"
+curl -fLO "$url/SHA256SUMS"
+# On macOS: shasum -a 256 instead of sha256sum
+grep "$target.tar.gz" SHA256SUMS | sha256sum -c -
+tar -xzf "ard-$version-$target.tar.gz"
+mkdir -p ~/.local/bin
+mv "ard-$version-$target/ard" ~/.local/bin/
+```
+
+On Windows, compare the output of `Get-FileHash ard-0.1.0-x86_64-pc-windows-msvc.zip`
+with the line in `SHA256SUMS`, unpack the file and move `ard.exe` to a directory
+on `PATH`.
+
+`~/.local/bin` has to be on `PATH`; if `ard --version` is not found, add
+`export PATH="$HOME/.local/bin:$PATH"` to the startup file of your shell. Then
+create the [shims](#shims), if you want them:
+
+```sh
+ard shims ~/.ard/shims
+```
+
+**The programs are not signed or notarized.** macOS refuses to open one that a
+browser downloaded, because it cannot check who made it. A file fetched with
+`curl` as above is not marked that way and runs. If you used a browser, compare
+the checksum first, then remove the mark with
+`xattr -d com.apple.quarantine ~/.local/bin/ard`. Windows may show a SmartScreen
+warning for the same reason.
 
 ## Reading
 
@@ -74,7 +125,7 @@ are missing, empty or not regular.
 | `sed` | `sed -n 'Np' FILE`, `'A,Bp'`, `'A,$p'` |
 | `cat` | `cat FILE`, `cat -n FILE` |
 | `head` | `head FILE`, `head -n N FILE`, `head -N FILE` |
-| `tail` | `tail FILE`, `tail -n N FILE` |
+| `tail` | `tail FILE`, `tail -n N FILE`, `tail -N FILE`, `tail -n +N FILE` |
 | `grep` | Any search of files or directories without `-q`, `-Z` or `-z`. The system's grep runs; only long lines and output beyond the budget are cut |
 
 - A binary file is refused with exit code 2.
