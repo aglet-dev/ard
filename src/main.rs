@@ -9,11 +9,12 @@ use std::process::exit;
 use ard::config::{self, Config, OnInvalid, Overrides};
 use ard::model::{Envelope, Error, ErrorCode, ExitCode};
 use ard::reader::{self, Selection};
+use ard::search::{self, Query};
 use ard::shim::{self, install};
 use ard::similar;
 use clap::{CommandFactory, Parser};
 
-const COMMANDS: [&str; 5] = ["read", "shims", "exec", "env", "help"];
+const COMMANDS: [&str; 6] = ["read", "search", "shims", "exec", "env", "help"];
 
 /// Leads the calls that the files in a shim directory make. Not documented,
 /// and unlikely as a file name.
@@ -31,7 +32,7 @@ static AT_STARTUP: extern "C" fn() = shim::sys::note_startup_state;
 
 /// Commands of the 1.0 interface that this build does not implement yet.
 /// Each one moves to a variant of `Command` when it is written.
-const PLANNED: [&str; 6] = ["outline", "symbol", "search", "batch", "pack", "mcp"];
+const PLANNED: [&str; 5] = ["outline", "symbol", "batch", "pack", "mcp"];
 
 /// Read code within a fixed character budget.
 #[derive(Parser)]
@@ -67,6 +68,20 @@ enum Command {
         guessed encoding, which the header names. Invalid bytes in UTF-8 text are\n\
         replaced by U+FFFD and counted in the header. Binary files are refused.")]
     Read(ReadArgs),
+
+    /// Find lines that match a regular expression
+    #[command(after_help = "\
+        PATTERN has the syntax of the Rust regex crate and is matched against one line at\n\
+        a time. It differs from that of grep:\n  \
+          foo|bar     finds foo or bar; in grep that is foo\\|bar\n  \
+          foo\\(       finds foo( ; in grep that is foo(\n  \
+          \\d \\w \\b    also work, for all of Unicode\n  \
+          (?=x) \\1    look-around and backreferences do not exist\n\
+        Use -F to search for plain text, and '--' before a pattern that starts with '-'.\n\n\
+        Results are in path order and always the same. Files that .gitignore or .ignore\n\
+        exclude, hidden files, binary files and symbolic links are left out. Output that\n\
+        does not fit the limits ends with the command that continues it.")]
+    Search(SearchArgs),
 
     /// Create stand-ins for sed, cat, head, tail and grep
     #[command(after_help = "\
@@ -133,6 +148,43 @@ struct ReadArgs {
     col: Option<NonZeroUsize>,
 }
 
+#[derive(clap::Args)]
+struct SearchArgs {
+    /// Regular expression to look for
+    pattern: String,
+
+    /// File or directory to search [default: the current directory]
+    path: Option<PathBuf>,
+
+    /// Lines of context on each side of a match
+    #[arg(short = 'C', value_name = "N", default_value_t = 0)]
+    context: usize,
+
+    /// Ignore case
+    #[arg(short)]
+    ignore_case: bool,
+
+    /// Take PATTERN as plain text
+    #[arg(short = 'F')]
+    fixed: bool,
+
+    /// Matching lines to print, over all files [env: ARD_MAX_MATCHES] [default: 20]
+    #[arg(short, value_name = "MAX", value_parser = config::parse_limit)]
+    max_matches: Option<NonZeroUsize>,
+
+    /// Pass over the first N matching lines
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    skip: usize,
+
+    /// Search files that .gitignore and .ignore exclude, too
+    #[arg(long)]
+    no_ignore: bool,
+
+    /// Search hidden files, too; .git only together with --no-ignore
+    #[arg(long)]
+    hidden: bool,
+}
+
 impl ReadArgs {
     fn selection(&self) -> Selection {
         let start = self.start.map_or(1, NonZeroUsize::get);
@@ -183,14 +235,14 @@ fn main() -> std::process::ExitCode {
 }
 
 fn run(cli: &Cli) -> Result<Vec<u8>, Error> {
-    let limits = Overrides {
+    let env = |name: &str| std::env::var_os(name);
+    let mut limits = Overrides {
         max_chars: cli.max_chars,
         max_line_len: cli.max_line_len,
         max_matches: None,
     };
     match &cli.command {
         Command::Read(args) => {
-            let env = |name: &str| std::env::var_os(name);
             let config = Config::resolve(&limits, OnInvalid::Reject, env)?;
             if args.file == Path::new("-") {
                 return Err(Error::new(
@@ -203,6 +255,32 @@ fn run(cli: &Cli) -> Result<Vec<u8>, Error> {
                 json_line(&reading.to_envelope(&args.file, &limits))
             } else {
                 reading.to_text(&args.file, &limits).into()
+            })
+        }
+        Command::Search(args) => {
+            limits.max_matches = args.max_matches;
+            let config = Config::resolve(&limits, OnInvalid::Reject, env)?;
+            if args.path.as_deref() == Some(Path::new("-")) {
+                return Err(Error::new(
+                    ErrorCode::Usage,
+                    "standard input cannot be searched; use './-' for a file called '-'",
+                ));
+            }
+            let query = Query {
+                pattern: args.pattern.clone(),
+                path: args.path.clone(),
+                context: args.context,
+                ignore_case: args.ignore_case,
+                fixed: args.fixed,
+                skip: args.skip,
+                no_ignore: args.no_ignore,
+                hidden: args.hidden,
+            };
+            let result = search::search(&query, &config)?;
+            Ok(if cli.json {
+                json_line(&result.to_envelope(&limits))
+            } else {
+                result.to_text(&limits).into()
             })
         }
         Command::Shims { dir, check } => {
