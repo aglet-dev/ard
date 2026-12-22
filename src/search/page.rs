@@ -33,7 +33,13 @@ pub struct SearchData {
     pub matches: usize,
     /// Whether there are matches after these.
     pub more: bool,
-    /// Files and directories that could not be read on the way.
+    /// Matching lines after these.
+    pub remaining_matches: usize,
+    /// All matching lines, shown or not, in the files that could be read.
+    pub total_matches: usize,
+    /// All files with a match.
+    pub total_files: usize,
+    /// Files and directories that could not be read.
     pub unreadable: usize,
     pub files: Vec<FileMatches>,
 }
@@ -78,13 +84,14 @@ pub(super) struct Page {
     budget: Budget,
     config: Config,
     result: SearchResult,
-    matches_seen: usize,
+    /// A match did not fit, so none after it is shown.
+    is_full: bool,
     files_listed: usize,
 }
 
 impl Page {
     pub fn new(query: &Query, config: &Config) -> Self {
-        let root = query.path.as_deref().unwrap_or(Path::new("."));
+        let root = query.root();
         Self {
             query: query.clone(),
             budget: Budget::new(config),
@@ -96,6 +103,9 @@ impl Page {
                     first_match: query.skip.saturating_add(1),
                     matches: 0,
                     more: false,
+                    remaining_matches: 0,
+                    total_matches: 0,
+                    total_files: 0,
                     unreadable: 0,
                     files: Vec::new(),
                 },
@@ -105,7 +115,7 @@ impl Page {
                 cut: Vec::new(),
                 first_unreadable: None,
             },
-            matches_seen: 0,
+            is_full: false,
             files_listed: 0,
         }
     }
@@ -114,9 +124,13 @@ impl Page {
         self.result.data.matches > 0
     }
 
-    /// Matches taken in, including those that were passed over.
-    pub fn matches_seen(&self) -> usize {
-        self.matches_seen
+    /// Matches taken in, shown or not.
+    pub fn total_matches(&self) -> usize {
+        self.result.data.total_matches
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.is_full
     }
 
     pub fn files_listed(&self) -> usize {
@@ -139,27 +153,42 @@ impl Page {
         self.result.unreadable_note()
     }
 
-    pub fn finish(self) -> SearchResult {
+    pub fn finish(mut self) -> SearchResult {
+        let data = &mut self.result.data;
+        data.remaining_matches = data.total_matches - self.query.skip - data.matches;
+        data.more = data.remaining_matches > 0;
         self.result
     }
 
-    /// Takes in the lines of the next file. Returns `false` once the page is
-    /// full, which takes one match more than it shows.
-    pub fn take(&mut self, path: &Path, encoding: &TextEncoding, lines: Vec<scan::Line>) -> bool {
+    /// Takes in the next file with its number of matches. `lines` may end after
+    /// the first match that is not shown any more.
+    pub fn take(
+        &mut self,
+        path: &Path,
+        encoding: &TextEncoding,
+        lines: Vec<scan::Line>,
+        matches: usize,
+    ) {
+        let mut seen = self.result.data.total_matches;
+        self.result.data.total_matches += matches;
+        self.result.data.total_files += usize::from(matches > 0);
+        if self.is_full {
+            return;
+        }
         let mut file = None;
         // Lines before this index are done with.
         let mut from = 0;
         let hits = (0..lines.len()).filter(|index| lines[*index].hit.is_some());
         let mut hits = hits.peekable();
         while let Some(hit) = hits.next() {
-            self.matches_seen += 1;
-            if self.matches_seen <= self.query.skip {
+            seen += 1;
+            if seen <= self.query.skip {
                 from = hit + 1;
                 continue;
             }
             if self.result.data.matches == self.config.max_matches.get() {
-                self.result.data.more = true;
-                return false;
+                self.is_full = true;
+                return;
             }
             // Context ends where another match begins.
             let first = lines[hit].n.saturating_sub(self.query.context);
@@ -173,17 +202,16 @@ impl Page {
             }
             let index = *file.get_or_insert_with(|| self.add_file(path, encoding));
             if !self.show(path, index, &lines[from..to], hit - from) {
-                self.result.data.more = true;
+                self.is_full = true;
                 if self.result.data.files[index].lines.is_empty() {
                     self.result.data.files.pop();
                     self.result.labels.pop();
                 }
-                return false;
+                return;
             }
             self.result.data.matches += 1;
             from = to;
         }
-        true
     }
 
     fn add_file(&mut self, path: &Path, encoding: &TextEncoding) -> usize {
@@ -409,14 +437,24 @@ impl SearchResult {
         } else {
             format!("matches {}-{last}", data.first_match)
         };
-        let more = if data.more { "more" } else { "no more" };
+        // More may be in what could not be read.
+        let at_least = if data.unreadable > 0 { "at least " } else { "" };
+        let files = plural(data.total_files, "file");
+        let files = match data.files.len() {
+            shown if shown == data.total_files => files,
+            shown => format!("{shown} of {files}"),
+        };
+        let more = match data.remaining_matches {
+            0 => "no more results".to_owned(),
+            count => format!("{at_least}{}", plural(count, "more result")),
+        };
         let is_cut = data.more || self.lost_context.is_some() || !self.cut.is_empty();
         let state = if is_cut { "truncated" } else { "not truncated" };
         format!(
-            "{} | {} | {range} in {} | {more} results | {state}",
+            "{} | {} | {range} of {at_least}{} in {files} | {more} | {state}",
             short(&data.pattern, MAX_HEADER_PATTERN),
             short(&data.path, MAX_HEADER_PATH),
-            plural(data.files.len(), "file"),
+            data.total_matches,
         )
     }
 

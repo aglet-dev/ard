@@ -86,7 +86,7 @@ fn text_output_groups_matches_by_file_and_marks_context() {
     write(&dir, "a.rs", "x\nx\nx\nx\nx\nx\nx\nx\nx\nhit 3\nhit 4");
     assert_eq!(
         stdout(&dir, &["hit"]),
-        "hit | . | matches 1-4 in 2 files | no more results | not truncated\n\
+        "hit | . | matches 1-4 of 4 in 2 files | no more results | not truncated\n\
          a.rs\n  \
          10 | hit 3\n  \
          11 | hit 4\n\
@@ -96,7 +96,7 @@ fn text_output_groups_matches_by_file_and_marks_context() {
     );
     assert_eq!(
         stdout(&dir, &["hit", "src", "-C", "1", "-m", "1"]),
-        "hit | src | match 1 in 1 file | more results | truncated\n\
+        "hit | src | match 1 of 2 in 1 file | 1 more result | truncated\n\
          src/b.rs\n   \
          2 - two\n   \
          3 | hit 1\n   \
@@ -105,7 +105,7 @@ fn text_output_groups_matches_by_file_and_marks_context() {
     );
     assert_eq!(
         stdout(&dir, &["one|five", "src/b.rs", "-C", "1"]),
-        "one|five | src/b.rs | matches 1-2 in 1 file | no more results | not truncated\n\
+        "one|five | src/b.rs | matches 1-2 of 2 in 1 file | no more results | not truncated\n\
          src/b.rs\n   \
          1 | one\n   \
          2 - two\n\
@@ -133,6 +133,9 @@ fn json_output_has_the_documented_fields() {
                 "first_match": 1,
                 "matches": 1,
                 "more": true,
+                "remaining_matches": 1,
+                "total_matches": 2,
+                "total_files": 1,
                 "unreadable": 0,
                 "files": [{
                     "path": "a b.rs",
@@ -182,6 +185,8 @@ fn following_the_next_commands_shows_every_match_once_in_path_order() {
     let dir = directory("search_follow");
     let expected = scattered(&dir);
     assert!(expected.len() > 100, "{}", expected.len());
+    let files: std::collections::BTreeSet<_> = expected.iter().map(|line| &line.0).collect();
+    let files = files.len();
     let limits: [&[&str]; 5] = [
         &["-m", "1000"],
         &["-m", "7"],
@@ -194,9 +199,14 @@ fn following_the_next_commands_shows_every_match_once_in_path_order() {
         for context in ["0", "1", "4"] {
             let args = [&["^hit", "-C", context], limits].concat();
             let results = follow(&dir, &args);
+            let mut left = expected.len();
             let shown = results.iter().flat_map(|json| {
                 let [matches, _] = lines(json);
                 assert_eq!(json["data"]["matches"], matches.len());
+                left -= matches.len();
+                assert_eq!(json["data"]["remaining_matches"], left, "{args:?}");
+                assert_eq!(json["data"]["total_matches"], expected.len(), "{args:?}");
+                assert_eq!(json["data"]["total_files"], files, "{args:?}");
                 matches
             });
             let shown: Vec<_> = shown.collect();
@@ -287,7 +297,7 @@ fn context_that_does_not_fit_is_reduced_evenly_and_can_be_read() {
     write(&dir, "f", content);
     assert_eq!(
         stdout(&dir, &["50", "-C", "20", "--max-chars", "50"]),
-        "50 | . | match 1 in 1 file | no more results | truncated\n\
+        "50 | . | match 1 of 1 in 1 file | no more results | truncated\n\
          f\n  \
          49 - line 49\n  \
          50 | line 50\n  \
@@ -338,6 +348,38 @@ fn more_results_are_claimed_only_if_there_are_any() {
     let error = json_error(&run(&dir, &["hit", "--skip", "3", "--json"]), "usage");
     let message = error["error"]["message"].as_str().unwrap();
     assert!(message.contains("only 3 matching lines"), "{message}");
+}
+
+#[test]
+fn the_header_tells_how_much_is_left() {
+    let dir = directory("search_total");
+    write(&dir, "a", "hit\nhit hit\n");
+    // Files above 1 MB and in other encodings are read in another way.
+    let long = format!("{}\nhit\r\n", "x".repeat(99)).repeat(12_000);
+    write(&dir, "b", &long);
+    write(&dir, "c/d", b"\xFF\xFEh\0i\0t\0\n\0h\0i\0t\0");
+    write(&dir, "e", "none");
+    let header = |args: &[&str]| {
+        let out = stdout(&dir, &[&["hit"], args].concat());
+        out.lines().next().unwrap().to_owned()
+    };
+    assert_eq!(
+        header(&[]),
+        "hit | . | matches 1-20 of 12004 in 2 of 3 files | 11984 more results | truncated"
+    );
+    assert_eq!(
+        header(&["--skip", "12000"]),
+        "hit | . | matches 12001-12004 of 12004 in 2 of 3 files | no more results | not truncated"
+    );
+    assert_eq!(
+        header(&["--skip", "1", "-m", "1"]),
+        "hit | . | match 2 of 12004 in 1 of 3 files | 12002 more results | truncated"
+    );
+    // The budget ends the output before the limit does.
+    assert_eq!(
+        header(&["b", "--max-chars", "30"]),
+        "hit | b | matches 1-2 of 12000 in 1 file | 11998 more results | truncated"
+    );
 }
 
 #[test]
@@ -445,6 +487,41 @@ fn patterns_written_for_grep_get_an_explanation() {
         message.contains("ard search \"foo|bar\" f -C 2\n"),
         "{message}"
     );
+    // The suggested command has matches, which are counted.
+    write(
+        &dir,
+        "h",
+        "Finished { id }\nStarted { id }\nget() + set(x)\n",
+    );
+    for (pattern, found, suggested) in [
+        (r"Finished \{\|Started \{", 2, r"Finished \{|Started \{"),
+        (r"Finished \{\|Started {", 0, r"Finished \{|Started \{"),
+        (r"get\(\)\|bar\(", 2, r"get\(\)|bar\("),
+        (r"\w+ \{\|=\d", 2, r"\w+ \{|=\d"),
+        (r"Finished \{\|absent \{", 1, r"Finished \{|absent \{"),
+        (r"o\{2\}", 1, "o{2}"),
+    ] {
+        let output = run(&dir, &[pattern, "--json", "--skip", "9"]);
+        let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let message = json["error"]["message"].as_str().unwrap();
+        assert!(message.contains(suggested), "{message}");
+        if found > 0 {
+            let lines = if found == 1 { "line:" } else { "lines:" };
+            let count = format!("; this finds {found} matching {lines} ard search ");
+            assert!(message.contains(&count), "{message}");
+            let total = &search_json(&dir, &[suggested])["data"]["total_matches"];
+            assert_eq!(*total, found, "{suggested}");
+        }
+    }
+    let message = no_match(&dir, &[r"absent\|missing \{"]);
+    assert!(
+        message.ends_with("; 'absent|missing \\{' has no match either\n"),
+        "{message}"
+    );
+    // These are about the character: as an operator it would find every line.
+    for pattern in [r"^\| foo", r"foo \|$", r"a \|\| b", r"\| a \| b \|"] {
+        assert_eq!(no_match(&dir, &[pattern]).lines().count(), 1, "{pattern}");
+    }
     // Literal characters that are there are found without a word.
     write(&dir, "g", r"a|b");
     assert_eq!(paths(&search_json(&dir, &[r"a\|b"])), ["g"]);
@@ -505,7 +582,7 @@ fn a_match_far_into_a_long_line_is_visible() {
     assert_eq!(
         out,
         format!(
-            "needle | . | match 1 in 1 file | no more results | truncated\n\
+            "needle | . | match 1 of 1 in 1 file | no more results | truncated\n\
              bundle.min.js\n   \
              2 | [truncated 49902 chars] ...{}needle{}... [truncated 49798 chars]\n\
              rest of line 2: ard read bundle.min.js -s 2 --col 50203\n",
@@ -666,6 +743,13 @@ fn links_are_not_followed_and_unreadable_files_are_mentioned() {
         return; // Running as root.
     }
     let out = stdout(&dir, &["hit"]);
+    assert!(out.contains("\nthis could not be read: secret: "), "{out}");
+    // It counts even if it comes after what is shown.
+    write(&dir, "real/f", "hit\nhit\nhit");
+    let out = stdout(&dir, &["hit", "-m", "1"]);
+    let header =
+        "hit | . | match 1 of at least 3 in 1 file | at least 2 more results | truncated\n";
+    assert!(out.starts_with(header), "{out}");
     assert!(out.contains("\nthis could not be read: secret: "), "{out}");
     assert_eq!(search_json(&dir, &["hit"])["data"]["unreadable"], 1);
     // What is wanted may be in there, so this is not "nothing found".

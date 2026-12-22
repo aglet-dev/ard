@@ -116,18 +116,6 @@ pub fn decode(
     encoding: TextEncoding,
     mut sink: impl FnMut(&str),
 ) -> io::Result<Option<usize>> {
-    decode_while(file, encoding, |piece| {
-        sink(piece);
-        true
-    })
-}
-
-/// Like `decode`, but stops early once `sink` returns `false`.
-pub fn decode_while(
-    file: &mut File,
-    encoding: TextEncoding,
-    mut sink: impl FnMut(&str) -> bool,
-) -> io::Result<Option<usize>> {
     let mut decoder = encoding.encoding.new_decoder_with_bom_removal();
     let mut text = String::with_capacity(2 * CHUNK_BYTES);
     let mut errors = 0;
@@ -135,11 +123,15 @@ pub fn decode_while(
     for_each_chunk(file, |chunk, last| {
         decode_chunk(&mut decoder, chunk, last, &mut text, |piece, malformed| {
             disproved = malformed && encoding.basis == Basis::Presumed;
-            if disproved || !sink(piece) {
+            if disproved {
                 return false;
             }
-            errors += usize::from(malformed);
-            !malformed || sink("\u{FFFD}")
+            sink(piece);
+            if malformed {
+                errors += 1;
+                sink("\u{FFFD}");
+            }
+            true
         })
     })?;
     Ok((!disproved).then_some(errors))
