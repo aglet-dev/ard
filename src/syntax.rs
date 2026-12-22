@@ -17,7 +17,7 @@
 //!
 //! If several patterns match one symbol, the first one in the file counts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::ops::Range;
 use std::path::Path;
@@ -153,6 +153,8 @@ pub struct Outline {
     /// The file has syntax errors, so symbols may be missing.
     pub is_partial: bool,
     pub symbols: Vec<Symbol>,
+    /// Kept so that the caller decides whether to spend time on freeing it.
+    pub(crate) tree: Tree,
 }
 
 pub fn parse(path: &Path) -> Result<Outline, Error> {
@@ -170,7 +172,7 @@ pub fn parse(path: &Path) -> Result<Outline, Error> {
     }
     let (text, encoding, replacements) = decode(&mut file, encoding).map_err(failed)?;
     let language = language.refine(path, &text);
-    let (is_partial, symbols) = symbols_of(&text, language);
+    let (tree, symbols) = symbols_of(&text, language);
     let breaks = text.bytes().filter(|byte| *byte == b'\n').count();
     let open_line = !text.is_empty() && !text.ends_with('\n');
     Ok(Outline {
@@ -178,8 +180,9 @@ pub fn parse(path: &Path) -> Result<Outline, Error> {
         encoding,
         replacements,
         total_lines: breaks + usize::from(open_line),
-        is_partial,
+        is_partial: tree.root_node().has_error(),
         symbols,
+        tree,
     })
 }
 
@@ -198,8 +201,7 @@ fn decode(
     Ok((text, encoding, replacements.unwrap_or_default()))
 }
 
-/// Returns whether there are syntax errors, and the symbols.
-fn symbols_of(text: &str, language: Language) -> (bool, Vec<Symbol>) {
+fn symbols_of(text: &str, language: Language) -> (Tree, Vec<Symbol>) {
     let (grammar, query) = language.definition().expect("the language is supported");
     let query = Query::new(&grammar, query);
     let mut parser = Parser::new();
@@ -208,10 +210,7 @@ fn symbols_of(text: &str, language: Language) -> (bool, Vec<Symbol>) {
         .expect("the grammar fits the library");
     let tree = parser.parse(text, None).expect("nothing cancels parsing");
     let symbols = Finder::run(text, language, &query, &tree);
-    let is_partial = tree.root_node().has_error();
-    // The process ends soon, and freeing a large tree takes time.
-    std::mem::forget(tree);
-    (is_partial, symbols)
+    (tree, symbols)
 }
 
 /// A symbol before it is put in its place among the others.
@@ -607,7 +606,7 @@ impl<'a> Finder<'a> {
             depth: usize,
         }
         let is_c = matches!(self.language, Language::C | Language::Cpp);
-        let namespaces: Vec<&str> = found
+        let namespaces: HashSet<&str> = found
             .iter()
             .filter(|symbol| symbol.kind == Kind::Namespace)
             .filter_map(|symbol| symbol.name.rsplit("::").next())
@@ -648,7 +647,7 @@ impl<'a> Finder<'a> {
             let scope = joined(outer_scope, &symbol.scope);
             let owner = match symbol.scope.rsplit("::").next() {
                 Some(name) if !name.is_empty() => {
-                    (is_c && !namespaces.contains(&name)).then_some(name)
+                    (is_c && !namespaces.contains(name)).then_some(name)
                 }
                 _ => around
                     .filter(|around| around.kind.has_methods())
@@ -737,10 +736,11 @@ impl<'a> Finder<'a> {
         };
         let next_line = self.lines.get(self.line_of(end)).copied();
         let next_line = next_line.unwrap_or(self.text.len());
-        for tail in &self.tails {
-            if (end..next_line).contains(&tail.start) {
-                end = end.max(tail.end);
-            }
+        // In the order of the file, as the tree was walked.
+        let first = self.tails.partition_point(|tail| tail.start < end);
+        let tails = self.tails[first..].iter();
+        for tail in tails.take_while(|tail| tail.start < next_line) {
+            end = tail.end;
         }
         self.line_of(start)..self.line_of(end.max(start + 1) - 1)
     }

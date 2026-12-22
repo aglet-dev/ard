@@ -4,6 +4,7 @@ use std::fmt::Write;
 use std::path::Path;
 
 use serde::Serialize;
+use tree_sitter::Tree;
 
 use crate::budget::{Budget, elide_middle};
 use crate::config::{Config, Overrides};
@@ -61,6 +62,9 @@ pub struct Listing {
     pub data: OutlineData,
     /// Symbols that did not fit come first, then those with a cut line.
     hidden: Vec<Resume>,
+    /// Freeing it takes a tenth of the time of an outline, which a process
+    /// that is about to end can save by forgetting the listing.
+    _tree: Tree,
 }
 
 /// `skip` leaves out that many symbols from the start.
@@ -99,6 +103,7 @@ pub fn outline(path: &Path, skip: usize, config: &Config) -> Result<Listing, Err
             symbols,
         },
         hidden,
+        _tree: source.tree,
     })
 }
 
@@ -190,9 +195,9 @@ impl Listing {
         }
     }
 
-    pub fn to_envelope(self, path: &Path, limits: &Overrides) -> Envelope<OutlineData> {
+    pub fn to_envelope(&self, path: &Path, limits: &Overrides) -> Envelope<&OutlineData> {
         let next = self.hidden.first().map(|next| next.args(path, limits));
-        let envelope = Envelope::success("outline", self.data);
+        let envelope = Envelope::success("outline", &self.data);
         match next {
             Some(args) => envelope.truncated(json_args(&args)),
             None => envelope,

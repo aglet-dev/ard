@@ -2,6 +2,7 @@ mod shim_calls;
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
+use std::mem::ManuallyDrop;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::exit;
@@ -298,7 +299,8 @@ fn answer(cli: &Cli) -> Result<Vec<u8>, Error> {
             })
         }
         Command::Outline { file, skip } => {
-            let listing = outline::outline(file, *skip, &cli.config()?)?;
+            // The process ends soon, which frees the syntax tree at once.
+            let listing = ManuallyDrop::new(outline::outline(file, *skip, &cli.config()?)?);
             Ok(if cli.json {
                 json_line(&listing.to_envelope(file, &limits))
             } else {
