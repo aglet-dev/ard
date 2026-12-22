@@ -17,7 +17,7 @@ use crate::model::{Envelope, Error, ErrorCode};
 use crate::resume::{Resume, command_line, json_args};
 
 /// Header and hints share 500 characters, not counting paths in commands.
-const MAX_HEADER_PATH: usize = 120;
+pub(crate) const MAX_HEADER_PATH: usize = 120;
 
 /// What to read. Lines and columns start at 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,7 +157,7 @@ pub fn read(path: &Path, selection: Selection, config: &Config) -> Result<Readin
 
 /// Opens a regular file. Anything else could block, or never end, and could
 /// not be read again by the next command.
-fn open(path: &Path) -> io::Result<File> {
+pub(crate) fn open(path: &Path) -> io::Result<File> {
     let kind = fs::metadata(path)?;
     if kind.is_dir() {
         return Err(io::Error::other("it is a directory"));
@@ -168,16 +168,28 @@ fn open(path: &Path) -> io::Result<File> {
     File::open(path)
 }
 
-fn cannot_read(path: &Path, error: &io::Error) -> Error {
+pub(crate) fn cannot_read(path: &Path, error: &io::Error) -> Error {
     Error::new(
         ErrorCode::Io,
         format!("cannot read '{}': {error}", path.display()),
     )
 }
 
-fn plural(count: usize, noun: &str) -> String {
+pub(crate) fn plural(count: usize, noun: &str) -> String {
     let ending = if count == 1 { "" } else { "s" };
     format!("{count} {noun}{ending}")
+}
+
+/// Escapes control characters: a line break in a file name must not break the
+/// header.
+pub(crate) fn on_one_line(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            let escaped = c.is_control().then(|| c.escape_default());
+            let plain = escaped.is_none().then_some(c);
+            escaped.into_iter().flatten().chain(plain)
+        })
+        .collect()
 }
 
 fn line_prefix(n: usize) -> String {
@@ -212,16 +224,7 @@ impl Reading {
 
     fn header(&self) -> String {
         let data = &self.data;
-        let escaped: String = data
-            .path
-            .chars()
-            .flat_map(|c| {
-                // A line break in a file name must not break the header.
-                let escaped = c.is_control().then(|| c.escape_default());
-                let plain = escaped.is_none().then_some(c);
-                escaped.into_iter().flatten().chain(plain)
-            })
-            .collect();
+        let escaped = on_one_line(&data.path);
         let path = elide_middle(&escaped, MAX_HEADER_PATH);
         let total = data.total_lines;
         let range = match &data.lines[..] {

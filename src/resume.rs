@@ -48,7 +48,7 @@ impl Resume {
 }
 
 /// Keeps a path that starts with a dash from being read as an option.
-fn operand(path: &Path) -> OsString {
+pub(crate) fn operand(path: &Path) -> OsString {
     if path.as_os_str().as_encoded_bytes().starts_with(b"-") {
         Path::new(".").join(path).into()
     } else {
@@ -71,17 +71,27 @@ fn quote(arg: &OsStr) -> String {
     match arg.to_str() {
         Some(text) if !text.is_empty() && text.chars().all(is_plain) => text.to_owned(),
         Some(text) => format!("'{}'", text.replace('\'', r"'\''")),
-        // Not UTF-8: spell out the bytes, which bash and zsh understand.
-        None => {
-            let escape = |byte: &u8| match byte {
-                b'\'' | b'\\' => format!("\\{}", char::from(*byte)),
-                b' '..=b'~' => char::from(*byte).to_string(),
-                _ => format!("\\{byte:03o}"),
-            };
-            let bytes = arg.as_encoded_bytes();
-            format!("$'{}'", bytes.iter().map(escape).collect::<String>())
-        }
+        None => shell_word(arg),
     }
+}
+
+/// Spells out bytes that are not printable ASCII, which bash and zsh
+/// understand. Fits any argument, on one line.
+#[cfg(not(windows))]
+pub(crate) fn shell_word(arg: &OsStr) -> String {
+    let escape = |byte: &u8| match byte {
+        b'\'' | b'\\' => format!("\\{}", char::from(*byte)),
+        b' '..=b'~' => char::from(*byte).to_string(),
+        _ => format!("\\{byte:03o}"),
+    };
+    let bytes = arg.as_encoded_bytes();
+    format!("$'{}'", bytes.iter().map(escape).collect::<String>())
+}
+
+/// No shell on Windows can name such a file. Its name is only made printable.
+#[cfg(windows)]
+pub(crate) fn shell_word(arg: &OsStr) -> String {
+    crate::reader::on_one_line(&arg.to_string_lossy())
 }
 
 #[cfg(windows)]
@@ -91,11 +101,15 @@ pub fn command_line(args: &[OsString]) -> Option<String> {
 }
 
 /// Double quotes work in cmd, PowerShell and Git Bash, which would drop bare
-/// backslashes. The last two expand `$` and backticks there, so such a path
-/// gets single quotes, which cmd does not know.
+/// backslashes. The last two expand `$` and backticks there, so such an
+/// argument gets single quotes, which cmd does not know. So does a pattern
+/// with a double quote or with a backslash that would escape something.
 #[cfg(windows)]
 fn quote(arg: &OsStr) -> Option<String> {
     let text = arg.to_str()?;
+    if text.contains('"') || text.contains(r"\\") || text.ends_with('\\') {
+        return (!text.contains('\'')).then(|| format!("'{text}'"));
+    }
     let is_plain = |c: char| c.is_alphanumeric() || "_-./:+".contains(c);
     Some(if !text.is_empty() && text.chars().all(is_plain) {
         text.to_owned()
@@ -199,6 +213,8 @@ mod tests {
             (r"src\a.rs", r#""src\a.rs""#),
             ("a b.rs", r#""a b.rs""#),
             ("$x.rs", "'$x.rs'"),
+            (r#""a\s"#, r#"'"a\s'"#),
+            (r"a\\b", r"'a\\b'"),
         ] {
             assert_eq!(quote(OsStr::new(name)).unwrap(), quoted);
         }

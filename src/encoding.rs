@@ -7,7 +7,7 @@ use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::{Decoder, DecoderResult, Encoding, UTF_8, UTF_16BE, UTF_16LE};
 
 /// A NUL byte within this many leading bytes marks a file as binary.
-const BINARY_CHECK_BYTES: u64 = 4096;
+const BINARY_CHECK_BYTES: usize = 4096;
 const CHUNK_BYTES: usize = 64 * 1024;
 /// A file with malformed bytes still counts as UTF-8 if it holds more than
 /// this many bytes of valid multi-byte characters per malformed sequence.
@@ -47,6 +47,11 @@ impl TextEncoding {
     pub fn is_guessed(&self) -> bool {
         self.basis == Basis::Content && self.encoding != UTF_8
     }
+
+    /// Whether valid text needs no conversion, apart from a byte order mark.
+    pub fn is_utf8(&self) -> bool {
+        self.encoding == UTF_8
+    }
 }
 
 /// Recognizes a byte order mark. Without one the file is taken for UTF-8,
@@ -54,18 +59,25 @@ impl TextEncoding {
 pub fn sniff(file: &mut File) -> io::Result<Option<TextEncoding>> {
     let mut start = Vec::new();
     file.rewind()?;
-    file.take(BINARY_CHECK_BYTES).read_to_end(&mut start)?;
-    let bom = Encoding::for_bom(&start).map(|(encoding, _)| encoding);
+    file.take(BINARY_CHECK_BYTES as u64)
+        .read_to_end(&mut start)?;
+    Ok(sniff_bytes(&start))
+}
+
+/// Like `sniff`, for content that starts with `bytes`.
+pub fn sniff_bytes(bytes: &[u8]) -> Option<TextEncoding> {
+    let start = &bytes[..bytes.len().min(BINARY_CHECK_BYTES)];
+    let bom = Encoding::for_bom(start).map(|(encoding, _)| encoding);
     // UTF-32LE starts with the mark of UTF-16LE, and is not supported.
     let is_utf32 = start.starts_with(b"\xFF\xFE\0\0");
     let may_hold_nul = bom == Some(UTF_16LE) || bom == Some(UTF_16BE);
     if is_utf32 || (!may_hold_nul && start.contains(&0)) {
-        return Ok(None);
+        return None;
     }
-    Ok(Some(TextEncoding {
+    Some(TextEncoding {
         encoding: bom.unwrap_or(UTF_8),
         basis: bom.map_or(Basis::Presumed, |_| Basis::ByteOrderMark),
-    }))
+    })
 }
 
 /// Tells damaged UTF-8 from a legacy encoding, which is then guessed. For
@@ -104,23 +116,33 @@ pub fn decode(
     encoding: TextEncoding,
     mut sink: impl FnMut(&str),
 ) -> io::Result<Option<usize>> {
+    decode_while(file, encoding, |piece| {
+        sink(piece);
+        true
+    })
+}
+
+/// Like `decode`, but stops early once `sink` returns `false`.
+pub fn decode_while(
+    file: &mut File,
+    encoding: TextEncoding,
+    mut sink: impl FnMut(&str) -> bool,
+) -> io::Result<Option<usize>> {
     let mut decoder = encoding.encoding.new_decoder_with_bom_removal();
     let mut text = String::with_capacity(2 * CHUNK_BYTES);
     let mut errors = 0;
-    let finished = for_each_chunk(file, |chunk, last| {
+    let mut disproved = false;
+    for_each_chunk(file, |chunk, last| {
         decode_chunk(&mut decoder, chunk, last, &mut text, |piece, malformed| {
-            if malformed && encoding.basis == Basis::Presumed {
+            disproved = malformed && encoding.basis == Basis::Presumed;
+            if disproved || !sink(piece) {
                 return false;
             }
-            sink(piece);
-            if malformed {
-                sink("\u{FFFD}");
-                errors += 1;
-            }
-            true
+            errors += usize::from(malformed);
+            !malformed || sink("\u{FFFD}")
         })
     })?;
-    Ok(finished.then_some(errors))
+    Ok((!disproved).then_some(errors))
 }
 
 /// Passes valid text to `visit`, and whether a malformed sequence follows it.

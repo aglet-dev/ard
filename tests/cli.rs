@@ -88,7 +88,7 @@ fn json_after_a_double_dash_belongs_to_the_command() {
 
 #[test]
 fn planned_commands_fail_and_say_so() {
-    for name in ["outline", "symbol", "search", "batch", "pack", "mcp"] {
+    for name in ["outline", "symbol", "batch", "pack", "mcp"] {
         let json = json_error(&ard(&[name, "a.rs", "--json"]).output().unwrap(), "usage");
         assert_eq!(json["command"], name);
         let message = json["error"]["message"].as_str().unwrap();

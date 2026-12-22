@@ -43,4 +43,4 @@ jobs:
       - run: cargo test --locked --no-fail-fast --target ${{ matrix.target }}
       - run: cargo build --release --locked --target ${{ matrix.target }}
       - if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: cargo test --release --locked --target ${{ matrix.target }} --test performance -- --ignored --nocapture
+        run: cargo test --release --locked --target ${{ matrix.target }} --test performance -- --ignored --nocapture --test-threads=1

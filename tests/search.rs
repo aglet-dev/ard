@@ -1,0 +1,718 @@
+//! `ard search` end to end: what is searched, what is shown, and in what order.
+
+mod common;
+
+use std::fs;
+use std::path::Path;
+use std::process::Output;
+
+use common::{ard, directory, json_error, text};
+use serde_json::{Value, json};
+
+fn run(dir: &Path, args: &[&str]) -> Output {
+    let mut command = ard(&[&["search"], args].concat());
+    command.current_dir(dir).output().unwrap()
+}
+
+/// Runs a search that must succeed and returns its standard output.
+fn stdout(dir: &Path, args: &[&str]) -> String {
+    let output = run(dir, args);
+    assert_eq!(text(&output.stderr), "", "{args:?}");
+    assert_eq!(output.status.code(), Some(0), "{args:?}");
+    text(&output.stdout).to_owned()
+}
+
+fn search_json(dir: &Path, args: &[&str]) -> Value {
+    serde_json::from_str(&stdout(dir, &[&["--json"], args].concat())).unwrap()
+}
+
+/// The message of a search that found nothing.
+fn no_match(dir: &Path, args: &[&str]) -> String {
+    let output = run(dir, args);
+    assert_eq!(output.status.code(), Some(1), "{args:?}");
+    assert_eq!(text(&output.stdout), "", "{args:?}");
+    let message = text(&output.stderr).to_owned();
+    assert!(message.starts_with("error: no match for "), "{message}");
+    message
+}
+
+fn paths(json: &Value) -> Vec<&str> {
+    let files = json["data"]["files"].as_array().unwrap();
+    files.iter().map(|f| f["path"].as_str().unwrap()).collect()
+}
+
+/// Path, number and text of every line that matches, and of the others.
+fn lines(json: &Value) -> [Vec<(String, u64, String)>; 2] {
+    let mut sorted = [Vec::new(), Vec::new()];
+    for file in json["data"]["files"].as_array().unwrap() {
+        for line in file["lines"].as_array().unwrap() {
+            let kind = usize::from(line["match_col"].is_null());
+            sorted[kind].push((
+                file["path"].as_str().unwrap().to_owned(),
+                line["n"].as_u64().unwrap(),
+                line["text"].as_str().unwrap().to_owned(),
+            ));
+        }
+    }
+    sorted
+}
+
+fn write(dir: &Path, name: &str, content: impl AsRef<[u8]>) {
+    let path = dir.join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+/// Continues a search with the command that each result names. Returns the
+/// results.
+fn follow(dir: &Path, args: &[&str]) -> Vec<Value> {
+    let mut results = vec![search_json(dir, args)];
+    while results.last().unwrap()["data"]["more"] == true {
+        let next = results.last().unwrap()["next"].clone();
+        let next: Vec<&str> = next.as_array().unwrap()[2..]
+            .iter()
+            .map(|arg| arg.as_str().unwrap())
+            .collect();
+        results.push(search_json(dir, &next));
+        assert!(results.len() < 2000, "{next:?}");
+    }
+    results
+}
+
+#[test]
+fn text_output_groups_matches_by_file_and_marks_context() {
+    let dir = directory("search_text");
+    write(&dir, "src/b.rs", "one\ntwo\nhit 1\nfour\nfive\nhit 2\n");
+    write(&dir, "a.rs", "x\nx\nx\nx\nx\nx\nx\nx\nx\nhit 3\nhit 4");
+    assert_eq!(
+        stdout(&dir, &["hit"]),
+        "hit | . | matches 1-4 in 2 files | no more results | not truncated\n\
+         a.rs\n  \
+         10 | hit 3\n  \
+         11 | hit 4\n\
+         src/b.rs\n   \
+         3 | hit 1\n   \
+         6 | hit 2\n"
+    );
+    assert_eq!(
+        stdout(&dir, &["hit", "src", "-C", "1", "-m", "1"]),
+        "hit | src | match 1 in 1 file | more results | truncated\n\
+         src/b.rs\n   \
+         2 - two\n   \
+         3 | hit 1\n   \
+         4 - four\n\
+         next: ard search hit src -C 1 -m 1 --skip 1\n"
+    );
+    assert_eq!(
+        stdout(&dir, &["one|five", "src/b.rs", "-C", "1"]),
+        "one|five | src/b.rs | matches 1-2 in 1 file | no more results | not truncated\n\
+         src/b.rs\n   \
+         1 | one\n   \
+         2 - two\n\
+         --\n   \
+         4 - four\n   \
+         5 | five\n   \
+         6 - hit 2\n"
+    );
+}
+
+#[test]
+fn json_output_has_the_documented_fields() {
+    let dir = directory("search_json");
+    write(&dir, "a b.rs", "first\n漢 hit \"x\"\nlast\nhit\n");
+    let json = search_json(&dir, &["hit", "a b.rs", "-C", "1", "-m", "1"]);
+    assert_eq!(
+        json,
+        json!({
+            "schema": 1,
+            "ok": true,
+            "command": "search",
+            "data": {
+                "pattern": "hit",
+                "path": "a b.rs",
+                "first_match": 1,
+                "matches": 1,
+                "more": true,
+                "unreadable": 0,
+                "files": [{
+                    "path": "a b.rs",
+                    "encoding": "utf-8",
+                    "encoding_guessed": false,
+                    "lines": [
+                        { "n": 1, "match_col": null, "col": 1, "text": "first",
+                          "truncated_chars": 0 },
+                        { "n": 2, "match_col": 3, "col": 1, "text": "漢 hit \"x\"",
+                          "truncated_chars": 0 },
+                        { "n": 3, "match_col": null, "col": 1, "text": "last",
+                          "truncated_chars": 0 },
+                    ],
+                }],
+            },
+            "truncated": true,
+            "next": ["ard", "search", "hit", "a b.rs", "-C", "1", "-m", "1", "--skip", "1"],
+            "error": null,
+        })
+    );
+}
+
+/// 40 files with 0 to 6 matches each, some of them on neighbouring lines.
+fn scattered(dir: &Path) -> Vec<(String, u64, String)> {
+    let mut matches = Vec::new();
+    for file in 0..40_u64 {
+        let name = format!("d{}/f{file:02}.txt", file % 4);
+        let mut content = String::new();
+        for n in 1..=30_u64 {
+            let is_match = file % 7 > 0 && (n * (file % 7)) % 11 < 2 && n % 5 < 3;
+            let line = if is_match { "hit" } else { "other" };
+            let line = format!("{line} {n} in {file} {}", "漢".repeat((n % 4) as usize));
+            if is_match {
+                matches.push((name.clone(), n, line.clone()));
+            }
+            content += &line;
+            content += "\n";
+        }
+        write(dir, &name, content);
+    }
+    matches.sort();
+    matches
+}
+
+#[test]
+fn following_the_next_commands_shows_every_match_once_in_path_order() {
+    let dir = directory("search_follow");
+    let expected = scattered(&dir);
+    assert!(expected.len() > 100, "{}", expected.len());
+    let limits: [&[&str]; 5] = [
+        &["-m", "1000"],
+        &["-m", "7"],
+        &["-m", "1000", "--max-chars", "300"],
+        &["-m", "9", "--max-chars", "250"],
+        // No line fits, and still each search shows a match.
+        &["--max-chars", "20"],
+    ];
+    for limits in limits {
+        for context in ["0", "1", "4"] {
+            let args = [&["^hit", "-C", context], limits].concat();
+            let results = follow(&dir, &args);
+            let shown = results.iter().flat_map(|json| {
+                let [matches, _] = lines(json);
+                assert_eq!(json["data"]["matches"], matches.len());
+                matches
+            });
+            let shown: Vec<_> = shown.collect();
+            // Tiny budgets cut the text, but never leave a line out.
+            assert_eq!(shown.len(), expected.len(), "{args:?}");
+            for (shown, expected) in shown.iter().zip(&expected) {
+                assert_eq!((&shown.0, shown.1), (&expected.0, expected.1), "{args:?}");
+                assert!(expected.2.starts_with(&shown.2), "{args:?}");
+            }
+            for json in &results {
+                let [_, context] = lines(json);
+                assert!(context.iter().all(|line| line.2.starts_with("other")));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_output_never_depends_on_timing() {
+    let dir = directory("search_order");
+    scattered(&dir);
+    // A slow file early on, which later ones overtake.
+    write(&dir, "a/slow.txt", "x".repeat(3_000_000) + "\nhit\n");
+    for args in [
+        &["hit"][..],
+        &["hit", "-m", "1"],
+        &["hit", "-m", "50", "-C", "2", "--max-chars", "900"],
+        &["hit", "--skip", "30"],
+    ] {
+        let first = stdout(&dir, args);
+        for _ in 0..25 {
+            assert_eq!(stdout(&dir, args), first);
+        }
+    }
+    let json = search_json(&dir, &["hit", "-m", "1"]);
+    assert_eq!(paths(&json), ["a/slow.txt"]);
+}
+
+#[test]
+fn directories_sort_by_name_among_the_files() {
+    let dir = directory("search_sorting");
+    for name in ["b/x", "b.txt", "a/z", "a/b/c", "C", "漢", "a-b", "é"] {
+        write(&dir, name, "hit");
+    }
+    let json = search_json(&dir, &["hit"]);
+    let expected = ["C", "a/b/c", "a/z", "a-b", "b/x", "b.txt", "é", "漢"];
+    assert_eq!(paths(&json), expected);
+}
+
+#[test]
+fn text_stays_within_the_budget_and_agrees_with_json() {
+    let dir = directory("search_budget");
+    scattered(&dir);
+    for max_chars in ["60", "100", "101", "102", "500", "2000"] {
+        for context in ["0", "1", "3", "100"] {
+            for max_line_len in ["5", "300"] {
+                let args = ["hit", "-C", context, "-m", "50", "--max-chars", max_chars];
+                let args = [&args[..], &["--max-line-len", max_line_len]].concat();
+                let text = stdout(&dir, &args);
+                let body: Vec<&str> = text
+                    .lines()
+                    .skip(1)
+                    .take_while(|line| !line.contains(": "))
+                    .collect();
+                let used: usize = body.iter().map(|line| line.chars().count() + 1).sum();
+                assert!(used <= max_chars.parse().unwrap(), "{args:?}\n{text}");
+                let json = search_json(&dir, &args);
+                let [matches, others] = lines(&json);
+                assert!(!matches.is_empty());
+                let numbered = body.iter().filter(|line| line.starts_with(' ')).count();
+                assert_eq!(numbered, matches.len() + others.len(), "{args:?}\n{text}");
+                let next: Vec<&str> = json["next"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|arg| arg.as_str().unwrap())
+                    .collect();
+                assert!(text.contains(&next.join(" ")), "{text}\n{next:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn context_that_does_not_fit_is_reduced_evenly_and_can_be_read() {
+    let dir = directory("search_lost_context");
+    let content: String = (1..=99).map(|n| format!("line {n:02}\n")).collect();
+    write(&dir, "f", content);
+    assert_eq!(
+        stdout(&dir, &["50", "-C", "20", "--max-chars", "50"]),
+        "50 | . | match 1 in 1 file | no more results | truncated\n\
+         f\n  \
+         49 - line 49\n  \
+         50 | line 50\n  \
+         51 - line 51\n\
+         all context of the first match: ard read f -s 30 -e 70 --max-chars 50\n"
+    );
+    let json = search_json(&dir, &["50", "-C", "20", "--max-chars", "50"]);
+    let next = [
+        "ard",
+        "read",
+        "f",
+        "-s",
+        "30",
+        "-e",
+        "70",
+        "--max-chars",
+        "50",
+    ];
+    assert_eq!(json["next"], json!(next));
+    assert_eq!(json["truncated"], true);
+    assert_eq!(json["data"]["more"], false);
+}
+
+#[test]
+fn more_results_are_claimed_only_if_there_are_any() {
+    let dir = directory("search_more");
+    write(&dir, "a", "hit\nhit\n");
+    write(&dir, "b", "hit\n");
+    for (limit, more) in [("2", true), ("3", false), ("4", false)] {
+        let json = search_json(&dir, &["hit", "-m", limit]);
+        assert_eq!(json["data"]["more"], more, "{limit}");
+        assert_eq!(json["truncated"], more, "{limit}");
+        assert_eq!(json["next"].is_null(), !more, "{limit}");
+    }
+    let output = ard(&["search", "hit", "--json"])
+        .current_dir(&dir)
+        .env("ARD_MAX_MATCHES", "1")
+        .output()
+        .unwrap();
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    // A limit from the environment still applies without being named.
+    assert_eq!(json["next"], json!(["ard", "search", "hit", "--skip", "1"]));
+
+    assert_eq!(
+        search_json(&dir, &["hit", "--skip", "2"])["data"]["first_match"],
+        3
+    );
+    let error = json_error(&run(&dir, &["hit", "--skip", "3", "--json"]), "usage");
+    let message = error["error"]["message"].as_str().unwrap();
+    assert!(message.contains("only 3 matching lines"), "{message}");
+}
+
+#[test]
+fn ignore_rules_hold_on_every_level_and_can_be_turned_off() {
+    let dir = directory("search_ignore");
+    for name in [
+        "kept.rs",
+        "build/out.rs",
+        "deep/kept.rs",
+        "deep/generated.rs",
+        "deep/again.log",
+        "noisy.log",
+        "vendor/lib.rs",
+        ".hidden.rs",
+        ".config/x.rs",
+        ".git/hooks/x",
+    ] {
+        write(&dir, name, "hit");
+    }
+    // There is no repository here, only its files.
+    write(&dir, ".gitignore", "/build\n*.log\n");
+    write(&dir, ".ignore", "vendor/\n");
+    write(&dir, "deep/.gitignore", "generated.rs\n!again.log\n");
+
+    let found = |args: &[&str]| -> Vec<String> {
+        let json = search_json(&dir, &[&["^hit"], args].concat());
+        paths(&json).into_iter().map(str::to_owned).collect()
+    };
+    assert_eq!(found(&[]), ["deep/again.log", "deep/kept.rs", "kept.rs"]);
+    assert_eq!(
+        found(&["--hidden"]),
+        [
+            ".config/x.rs",
+            ".hidden.rs",
+            "deep/again.log",
+            "deep/kept.rs",
+            "kept.rs"
+        ]
+    );
+    assert_eq!(
+        found(&["--no-ignore"]),
+        [
+            "build/out.rs",
+            "deep/again.log",
+            "deep/generated.rs",
+            "deep/kept.rs",
+            "kept.rs",
+            "noisy.log",
+            "vendor/lib.rs"
+        ]
+    );
+    assert_eq!(found(&["--no-ignore", "--hidden"]).len(), 10);
+    // Rules from above hold for a subdirectory, a file named is searched.
+    assert_eq!(found(&["deep"]), ["deep/again.log", "deep/kept.rs"]);
+    for name in ["noisy.log", "vendor/lib.rs", ".hidden.rs", ".git/hooks/x"] {
+        assert_eq!(found(&[name]), [name]);
+    }
+}
+
+#[test]
+fn a_search_without_a_match_says_whether_ignore_rules_mattered() {
+    let dir = directory("search_no_match");
+    write(&dir, "a.rs", "text");
+    write(&dir, ".git/HEAD", "wanted");
+    write(&dir, ".hidden", "wanted");
+    write(&dir, ".gitignore", "/build\n");
+    assert_eq!(
+        no_match(&dir, &["wanted"]),
+        "error: no match for 'wanted'\n"
+    );
+    fs::create_dir(dir.join("build")).unwrap();
+    assert!(!no_match(&dir, &["wanted"]).contains("--no-ignore"));
+    write(&dir, "build/x", "wanted");
+    assert_eq!(
+        no_match(&dir, &["-i", "Wanted", "."]),
+        "error: no match for 'Wanted'\n\
+         ignore rules left out some files; to search them too: \
+         ard search Wanted . -i --no-ignore\n"
+    );
+    assert!(!no_match(&dir, &["wanted", "a.rs"]).contains("--no-ignore"));
+    assert!(!no_match(&dir, &["absent", "--no-ignore"]).contains("--no-ignore"));
+
+    let output = run(&dir, &["absent", "--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["command"], "search");
+    assert_eq!(json["error"]["code"], "not_found");
+    assert!(json["data"].is_null() && json["next"].is_null());
+}
+
+#[test]
+fn patterns_written_for_grep_get_an_explanation() {
+    let dir = directory("search_grep");
+    write(&dir, "f", "foo\nbar(\nx = 11\n");
+    let message = no_match(&dir, &[r"foo\|bar", "f", "-C", "2"]);
+    assert!(message.contains("literal"), "{message}");
+    #[cfg(unix)]
+    assert!(
+        message.contains("ard search 'foo|bar' f -C 2\n"),
+        "{message}"
+    );
+    #[cfg(windows)]
+    assert!(
+        message.contains("ard search \"foo|bar\" f -C 2\n"),
+        "{message}"
+    );
+    // Literal characters that are there are found without a word.
+    write(&dir, "g", r"a|b");
+    assert_eq!(paths(&search_json(&dir, &[r"a\|b"])), ["g"]);
+    // With -F the pattern means what it says.
+    assert!(!no_match(&dir, &[r"foo\|bar", "-F"]).contains("literal"));
+    assert_eq!(paths(&search_json(&dir, &["a|b", "-F"])), ["g"]);
+    assert_eq!(paths(&search_json(&dir, &["bar(", "-F"])), ["f"]);
+
+    for (pattern, reason, translated) in [
+        ("bar(", "unclosed group", Some(r"bar\(")),
+        ("*x", "repetition", Some(r"\*x")),
+        ("(?=x)", "look-around", None),
+        (r"(x)\1", "backreferences", None),
+        ("[x", "unclosed character class", None),
+    ] {
+        let json = json_error(&run(&dir, &[pattern, "--json"]), "usage");
+        let message = json["error"]["message"].as_str().unwrap();
+        assert!(message.contains(reason), "{message}");
+        assert!(message.contains("unlike in grep"), "{message}");
+        if let Some(translated) = translated {
+            assert!(message.contains(translated), "{message}");
+        }
+    }
+    assert!(no_match(&dir, &[r"foo\nbar"]).contains("one line at a time"));
+    assert!(!no_match(&dir, &[r"foo\\nbar"]).contains("one line at a time"));
+}
+
+#[test]
+fn a_pattern_that_starts_with_a_dash_is_continued_with_a_double_dash() {
+    let dir = directory("search_dash");
+    write(&dir, "-f", "a->b\na->c\n");
+    let args = ["-m", "1", "--json", "--", "->", "./-f"];
+    let json: Value = serde_json::from_str(&stdout(&dir, &args)).unwrap();
+    let next = &json["next"];
+    assert_eq!(
+        next,
+        &json!([
+            "ard", "search", "-m", "1", "--skip", "1", "--", "->", "./-f"
+        ])
+    );
+    let next: Vec<&str> = next.as_array().unwrap()[2..]
+        .iter()
+        .map(|arg| arg.as_str().unwrap())
+        .collect();
+    assert!(stdout(&dir, &next).contains("a->c"));
+}
+
+#[test]
+fn a_match_far_into_a_long_line_is_visible() {
+    let dir = directory("search_long_line");
+    let line = "é".repeat(50_000) + "needle" + &"y".repeat(49_994);
+    write(
+        &dir,
+        "bundle.min.js",
+        format!("first\r\n{line}\r\nlast\r\n"),
+    );
+    let out = stdout(&dir, &["needle"]);
+    assert_eq!(
+        out,
+        format!(
+            "needle | . | match 1 in 1 file | no more results | truncated\n\
+             bundle.min.js\n   \
+             2 | [truncated 49902 chars] ...{}needle{}... [truncated 49798 chars]\n\
+             rest of line 2: ard read bundle.min.js -s 2 --col 50203\n",
+            "é".repeat(98),
+            "y".repeat(196),
+        )
+    );
+    let json = search_json(&dir, &["needle"]);
+    let line = &json["data"]["files"][0]["lines"][0];
+    assert_eq!(line["match_col"], 50_001);
+    assert_eq!(line["col"], 49_903);
+    assert_eq!(line["truncated_chars"], 49_798);
+    assert_eq!(json["next"][5], "--col");
+
+    // Also where the budget is what limits the line.
+    for max_chars in ["90", "100", "150", "299"] {
+        let out = stdout(&dir, &["needle", "--max-chars", max_chars]);
+        assert!(out.contains("needle"), "{out}");
+        let line = out.lines().nth(2).unwrap().chars().count();
+        let used = "bundle.min.js\n".len() + line + 1;
+        assert!(used <= max_chars.parse().unwrap(), "{used}\n{out}");
+    }
+    assert!(stdout(&dir, &["needle", "--max-chars", "1"]).contains(" ...n... "));
+    // A match at the end of the line leaves only its start to be read.
+    let out = stdout(&dir, &["y$", "--max-line-len", "10"]);
+    assert!(out.contains("] ...yyyyyyyyyy\n"), "{out}");
+    assert!(out.contains("rest of line 2: ard read bundle.min.js -s 2 --col 1\n"));
+}
+
+#[test]
+fn legacy_encodings_byte_order_marks_and_line_ends() {
+    let dir = directory("search_encodings");
+    let japanese = "// これは日本語の説明です。\r\nint 数量 = 1; // 在庫の数量\r\n";
+    let chinese = "// 这是一个用来读取数据的函数，返回结果\nint n; // 库存数量不能为空\n";
+    let utf16 = |text: &str| {
+        let units = text.encode_utf16().flat_map(u16::to_le_bytes);
+        [0xFF, 0xFE].into_iter().chain(units).collect::<Vec<u8>>()
+    };
+    write(&dir, "gbk.c", encoding_rs::GBK.encode(chinese).0);
+    write(&dir, "sjis.c", encoding_rs::SHIFT_JIS.encode(japanese).0);
+    write(&dir, "utf16.txt", utf16(japanese));
+    write(&dir, "utf8-bom.txt", format!("\u{FEFF}{japanese}"));
+    write(&dir, "utf8.txt", japanese);
+    let json = search_json(&dir, &["数量$"]);
+    assert_eq!(
+        paths(&json),
+        ["sjis.c", "utf16.txt", "utf8-bom.txt", "utf8.txt"]
+    );
+    for file in json["data"]["files"].as_array().unwrap() {
+        assert_eq!(file["lines"][0]["n"], 2);
+        assert_eq!(file["lines"][0]["text"], "int 数量 = 1; // 在庫の数量");
+    }
+    let names: Vec<_> = (0..4)
+        .map(|i| &json["data"]["files"][i]["encoding"])
+        .collect();
+    assert_eq!(names, ["shift_jis", "utf-16le", "utf-8-bom", "utf-8"]);
+    assert_eq!(paths(&search_json(&dir, &["库存数量"])), ["gbk.c"]);
+    // The mark is not part of the first line.
+    assert_eq!(paths(&search_json(&dir, &["^// これ"])).len(), 4);
+
+    // A damaged file is still searched, like `ard read` shows it.
+    let mut damaged = "漢字の説明文\n".repeat(5).into_bytes();
+    damaged[1] = b'x';
+    write(&dir, "damaged", damaged);
+    let json = search_json(&dir, &["説明文", "damaged"]);
+    assert_eq!(json["data"]["matches"], 5);
+}
+
+#[test]
+fn large_files_are_searched_like_small_ones() {
+    let dir = directory("search_large");
+    let mut content = String::new();
+    for n in 1..=60_000 {
+        let word = if n % 20_000 == 1 { "hit" } else { "other" };
+        content += &format!("{word} 漢 line {n} with some more text\r\n");
+    }
+    assert!(content.len() > 2_000_000);
+    write(&dir, "large", &content);
+    let [matches, context] = lines(&search_json(&dir, &["^hit.*text$", "-C", "2"]));
+    let numbers =
+        |lines: &[(String, u64, String)]| -> Vec<u64> { lines.iter().map(|line| line.1).collect() };
+    assert_eq!(numbers(&matches), [1, 20_001, 40_001]);
+    let around = [
+        2, 3, 19_999, 20_000, 20_002, 20_003, 39_999, 40_000, 40_002, 40_003,
+    ];
+    assert_eq!(numbers(&context), around);
+    assert_eq!(context[2].2, "other 漢 line 19999 with some more text");
+}
+
+#[test]
+fn binary_files_are_skipped_unless_named() {
+    let dir = directory("search_binary");
+    write(&dir, "image.png", b"\x89PNG\r\n\x1a\n\0\0\0 hit");
+    write(&dir, "text", "hit");
+    write(&dir, "empty", "");
+    assert_eq!(paths(&search_json(&dir, &["hit"])), ["text"]);
+    json_error(&run(&dir, &["hit", "image.png", "--json"]), "binary");
+    no_match(&dir, &["^", "empty"]);
+}
+
+#[test]
+fn paths_that_cannot_be_searched_are_errors() {
+    let dir = directory("search_errors");
+    json_error(&run(&dir, &["x", "missing", "--json"]), "io");
+    json_error(&run(&dir, &["x", "-", "--json"]), "usage");
+    json_error(&run(&dir, &["x", "-m", "0", "--json"]), "usage");
+    json_error(&run(&dir, &["--json"]), "usage");
+    assert_eq!(run(&dir, &["x"]).status.code(), Some(1));
+}
+
+#[cfg(unix)]
+#[test]
+fn unusual_names_are_shown_so_that_a_shell_takes_them() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let dir = directory("search_names");
+    for name in ["a b.rs", "it's", "two\nlines"] {
+        write(&dir, name, "hit".to_owned() + &"x".repeat(400));
+    }
+    let latin = dir.join(OsStr::from_bytes(b"caf\xe9"));
+    // Only Linux takes any bytes for a name.
+    let has_latin = fs::write(latin, "hit").is_ok();
+    let out = stdout(&dir, &["hit"]);
+    for shown in ["\na b.rs\n", "\nit's\n", "\n$'two\\012lines'\n"] {
+        assert!(out.contains(shown), "{out}");
+    }
+    if has_latin {
+        assert!(out.contains("\n$'caf\\351'\n"), "{out}");
+    }
+    let command = out
+        .lines()
+        .find_map(|line| line.strip_prefix("rest of line 1: "));
+    assert_eq!(command, Some("ard read 'a b.rs' -s 1 --col 301"));
+}
+
+#[cfg(unix)]
+#[test]
+fn links_are_not_followed_and_unreadable_files_are_mentioned() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = directory("search_links");
+    write(&dir, "real/f", "hit");
+    write(&dir, "secret", "hit");
+    symlink("real", dir.join("link")).unwrap();
+    symlink("real/f", dir.join("file_link")).unwrap();
+    symlink("..", dir.join("real/loop")).unwrap();
+    symlink("nowhere", dir.join("broken")).unwrap();
+    let json = search_json(&dir, &["hit", "--no-ignore"]);
+    assert_eq!(paths(&json), ["real/f", "secret"]);
+    // A link that is named is followed.
+    assert_eq!(paths(&search_json(&dir, &["hit", "link"])), ["link/f"]);
+    assert_eq!(
+        paths(&search_json(&dir, &["hit", "file_link"])),
+        ["file_link"]
+    );
+
+    fs::set_permissions(dir.join("secret"), fs::Permissions::from_mode(0o0)).unwrap();
+    if fs::File::open(dir.join("secret")).is_ok() {
+        return; // Running as root.
+    }
+    let out = stdout(&dir, &["hit"]);
+    assert!(out.contains("\nthis could not be read: secret: "), "{out}");
+    assert_eq!(search_json(&dir, &["hit"])["data"]["unreadable"], 1);
+    // What is wanted may be in there, so this is not "nothing found".
+    let error = json_error(&run(&dir, &["absent", "--json"]), "io");
+    let message = error["error"]["message"].as_str().unwrap();
+    assert!(message.contains("could not be read"), "{message}");
+}
+
+#[test]
+fn header_and_hints_stay_short_and_on_their_lines() {
+    let dir = directory("search_header");
+    let name = "long name ".repeat(15) + "end";
+    write(
+        &dir,
+        &format!("{name}/f"),
+        "x".repeat(900).as_str().to_owned() + "\nother\nx",
+    );
+    let pattern = format!("x|{}\n", "漢".repeat(300));
+    let args = [&pattern, &name, "-C", "1", "-m", "1", "--max-chars", "300"];
+    let out = stdout(&dir, &args);
+    let (header, rest) = out.split_once('\n').unwrap();
+    assert!(header.contains("..."), "{header}");
+    let labels = rest.lines().filter_map(|line| line.split_once(": ard "));
+    let labels: Vec<&str> = labels.map(|(label, _)| label).collect();
+    let expected = ["next", "all context of the first match", "rest of line 1"];
+    assert_eq!(labels, expected, "{out}");
+    let used: usize = labels.iter().map(|label| label.len() + 3).sum();
+    assert!(header.chars().count() + used < 340, "{header}");
+}
+
+#[test]
+fn searching_changes_nothing_on_disk() {
+    let dir = directory("search_stateless");
+    write(&dir, "a", "hit");
+    let list = || -> Vec<_> {
+        let entries = fs::read_dir(&dir).unwrap().map(Result::unwrap);
+        entries
+            .map(|entry| {
+                (
+                    entry.file_name(),
+                    entry.metadata().unwrap().modified().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let before = list();
+    stdout(&dir, &["hit"]);
+    no_match(&dir, &["absent"]);
+    assert_eq!(list(), before);
+}

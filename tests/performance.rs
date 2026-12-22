@@ -1,4 +1,5 @@
-//! Timing, run on its own: `cargo test --release --test performance -- --ignored --nocapture`
+//! Timing, run on its own and one test at a time:
+//! `cargo test --release --test performance -- --ignored --nocapture --test-threads=1`
 
 mod common;
 
@@ -13,7 +14,8 @@ fn times(mut command: impl FnMut() -> Command) -> Vec<Duration> {
         let mut command = command();
         command.stdout(Stdio::null());
         let start = Instant::now();
-        assert!(command.status().unwrap().success());
+        // A search that finds nothing ends with 1.
+        assert!(matches!(command.status().unwrap().code(), Some(0 | 1)));
         start.elapsed()
     };
     let mut times: Vec<Duration> = (0..100).map(run).collect();
@@ -41,6 +43,63 @@ fn reading_200_lines_of_a_1_mb_file_takes_less_than_15_ms() {
     let read = p95(&dir, &["f.rs", "-n", "200"]);
     println!("p95 of 100 runs: read {read:.2?}, startup alone {startup:.2?}");
     assert!(read < Duration::from_millis(15), "{read:?}");
+}
+
+/// 10,000 source files of 1 to 12 KB, 65 MB in all, in 500 directories, with
+/// ignore files on two levels and 500 more files that they exclude.
+fn repository(dir: &std::path::Path) {
+    let line = |n: usize| {
+        format!(
+            "    let value_{n} = compute(input, {}); // line {n}\n",
+            n * 7
+        )
+    };
+    let source: String = (0..260).map(line).collect();
+    std::fs::write(dir.join(".gitignore"), "/build\n*.log\n").unwrap();
+    for package in 0..20 {
+        for module in 0..25 {
+            let path = dir.join(format!("package_{package:02}/module_{module:02}"));
+            std::fs::create_dir_all(&path).unwrap();
+            for file in 0..20 {
+                let length = 1000 + 11_000 * ((file * 7 + module) % 20) / 19;
+                let mut text = source[..length].to_owned() + "\n";
+                if file == 3 {
+                    text += "fn common_name() {}\n";
+                }
+                if (package, module, file) == (19, 24, 19) {
+                    text += "fn rare_name() {}\n";
+                }
+                std::fs::write(path.join(format!("file_{file:02}.rs")), text).unwrap();
+            }
+            std::fs::write(path.join("trace.log"), &source).unwrap();
+        }
+        let ignore = dir.join(format!("package_{package:02}/.gitignore"));
+        std::fs::write(ignore, "*.tmp\n/out\n").unwrap();
+    }
+}
+
+#[test]
+#[ignore = "measures time"]
+fn searching_10_000_files_takes_less_than_200_ms() {
+    let dir = directory("performance_search");
+    repository(&dir);
+    let cases: [(&str, &[&str]); 5] = [
+        ("one match, in the last file", &["fn rare_name"]),
+        ("no match", &["fn missing_name"]),
+        ("ignoring case", &["-i", "FN RARE_NAME"]),
+        (
+            "a pattern without literal text",
+            &[r"^\w+ \w+_\w+\(\) \{\}$", "-m", "999"],
+        ),
+        ("20 of 500 matches", &["common_name"]),
+    ];
+    let mut slowest = Duration::ZERO;
+    for (name, args) in cases {
+        let time = p95(&dir, &[&["search"], args].concat());
+        println!("p95 of 100 runs: {name} {time:.2?}");
+        slowest = slowest.max(time);
+    }
+    assert!(slowest < Duration::from_millis(200), "{slowest:?}");
 }
 
 #[cfg(unix)]
