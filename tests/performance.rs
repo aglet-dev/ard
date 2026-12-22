@@ -52,7 +52,7 @@ fn an_outline_of_5000_lines_takes_about_30_ms() {
     let samples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/samples");
     let mut slow = Vec::new();
     for name in [
-        "rs", "py", "ts", "tsx", "jsx", "go", "c", "cpp", "java", "cs", "rb",
+        "rs", "py", "ts", "tsx", "jsx", "go", "c", "cpp", "java", "cs", "rb", "kt", "swift",
     ] {
         let file = format!("sample.{name}");
         let source = std::fs::read_to_string(samples.join(&file)).unwrap();
@@ -62,11 +62,11 @@ fn an_outline_of_5000_lines_takes_about_30_ms() {
         let lines: Vec<&str> = lines.iter().copied().cycle().take(5000).collect();
         std::fs::write(dir.join(&file), lines.join("\n")).unwrap();
         // The goal is 30 ms. GitHub's machines differ by half in speed, and only
-        // the faster ones reach it, apart from C and C++, where building the
-        // syntax tree alone takes about 25 ms. The limits leave room for that,
-        // and still show when an outline gets much slower.
-        let is_c = ["c", "cpp"].contains(&name);
-        let limit = Duration::from_millis(if is_c { 90 } else { 60 });
+        // the faster ones reach it, apart from C, C++, Kotlin and Swift, where
+        // building the syntax tree alone takes about 25 ms. The limits leave
+        // room for that, and still show when an outline gets much slower.
+        let is_slow = ["c", "cpp", "kt", "swift"].contains(&name);
+        let limit = Duration::from_millis(if is_slow { 90 } else { 60 });
         let measure = || p95(&dir, &["outline", &file]);
         let mut time = measure();
         if time >= limit {

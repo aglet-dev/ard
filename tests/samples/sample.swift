@@ -312,6 +312,14 @@ class StationsPublisher: NSObject, ObservableObject {
         .removeDuplicates()
         .eraseToAnyPublisher()
 
+    private let queue = DispatchQueue(
+        label: "demo.tides.stations",
+        qos: .utility
+    )
+
+    @available(iOS 18, *)
+    var isPaused = false
+
     @objc func observe(_ sender: Any?) {
         names
             .sink { log.info("\($0.count) stations") }

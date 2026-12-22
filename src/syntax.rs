@@ -6,18 +6,21 @@
 //! * `@name`: its name. Without one, `named` works it out.
 //! * `@declarator`: the C declarator that holds the name.
 //! * `@target`: the left side of a JavaScript assignment.
-//! * `@receiver`, `@trait`, `@type`: what qualifies a Go method and a Rust impl.
+//! * `@receiver`, `@trait`, `@type`: what qualifies a Go method, a Kotlin
+//!   extension and a Rust impl.
 //! * `@value`: the value of a JavaScript variable.
 //! * `@body`: where the signature ends, if that is not the `body` field.
 //! * `@outer` around `@inner`: a statement that belongs to the symbol in it.
 //! * `@attribute`: belongs to the symbol below it. Left out of signatures.
 //! * `@annotation`: only left out of signatures.
 //! * `@comment`: belongs to the symbol below it if it documents that.
+//! * `@code`: a closure and the like. Makes a property more than a field.
+//! * `@accessor`: belongs to the Kotlin property before it.
 //! * `@tail`: text that belongs to the symbol on the line before it.
 //!
 //! If several patterns match one symbol, the first one in the file counts.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::ops::Range;
 use std::path::Path;
@@ -56,6 +59,7 @@ macro_rules! kinds {
 }
 
 kinds! {
+    Actor "actor",
     Annotation "annotation",
     Class "class",
     Concept "concept",
@@ -65,6 +69,7 @@ kinds! {
     Destructor "destructor",
     Enum "enum",
     Event "event",
+    Extension "extension",
     Function "function",
     Impl "impl",
     Indexer "indexer",
@@ -73,8 +78,10 @@ kinds! {
     Method "method",
     Module "module",
     Namespace "namespace",
+    Object "object",
     Operator "operator",
     Property "property",
+    Protocol "protocol",
     Record "record",
     Static "static",
     Struct "struct",
@@ -95,10 +102,14 @@ impl Kind {
     fn has_methods(self) -> bool {
         matches!(
             self,
-            Self::Class
+            Self::Actor
+                | Self::Class
                 | Self::Enum
+                | Self::Extension
                 | Self::Impl
                 | Self::Interface
+                | Self::Object
+                | Self::Protocol
                 | Self::Record
                 | Self::Struct
                 | Self::Trait
@@ -229,8 +240,17 @@ struct Found {
     body: Option<usize>,
     /// Counts only as a direct part of a listed variable.
     is_member: bool,
+    /// A property that only stores a value. Listed if that takes several lines
+    /// or has code in it.
+    is_field: bool,
     /// A C# namespace without braces: what follows is in it.
     is_file_scoped: bool,
+}
+
+/// A Kotlin getter or setter that stands beside its property.
+struct Accessor {
+    range: Range<usize>,
+    has_body: bool,
 }
 
 /// A comment or attribute.
@@ -251,6 +271,9 @@ struct Finder<'a> {
     /// What signatures leave out.
     hidden: Vec<Range<usize>>,
     tails: Vec<Range<usize>>,
+    /// Closures and the like, in the order of the file.
+    code: Vec<Range<usize>>,
+    accessors: Vec<Accessor>,
 }
 
 /// The captures of one match, apart from comments and attributes.
@@ -276,6 +299,8 @@ impl<'a> Finder<'a> {
             above: Vec::new(),
             hidden: Vec::new(),
             tails: Vec::new(),
+            code: Vec::new(),
+            accessors: Vec::new(),
         };
         let mut found = finder.search(query, tree);
         finder.above.sort_by_key(|extra| extra.range.end);
@@ -283,6 +308,7 @@ impl<'a> Finder<'a> {
         // One entry per name; then outer symbols before inner ones.
         found.sort_by_key(|symbol| (symbol.key, symbol.pattern));
         found.dedup_by_key(|symbol| symbol.key);
+        finder.complete_properties(&mut found);
         found.sort_by_key(|symbol| (symbol.range.start, usize::MAX - symbol.range.end));
         finder.nest(found)
     }
@@ -305,11 +331,18 @@ impl<'a> Finder<'a> {
                     }
                     "annotation" => self.hidden.push(node.byte_range()),
                     "tail" => self.tails.push(node.byte_range()),
+                    "code" => self.code.push(node.byte_range()),
                     name => captures.0.push((name, node)),
                 }
             }
             if let (Some(around), Some(inner)) = (captures.get("outer"), captures.get("inner")) {
                 outer.insert(inner.id(), (around.id(), around.byte_range()));
+            }
+            if let Some(accessor) = captures.get("accessor") {
+                self.accessors.push(Accessor {
+                    range: accessor.byte_range(),
+                    has_body: captures.get("body").is_some(),
+                });
             }
             found.extend(self.resolve(one.pattern, &captures));
         });
@@ -327,6 +360,51 @@ impl<'a> Finder<'a> {
             }
         }
         found
+    }
+
+    /// Joins Kotlin properties with their accessors, and leaves out fields.
+    fn complete_properties(&self, found: &mut Vec<Found>) {
+        let is_property = |symbol: &Found| symbol.kind == Kind::Property || symbol.kind.is_value();
+        if !self.accessors.is_empty() {
+            let mut ends: BTreeMap<usize, usize> = found
+                .iter()
+                .enumerate()
+                .filter(|(_, symbol)| is_property(symbol))
+                .map(|(index, symbol)| (symbol.range.end, index))
+                .collect();
+            for accessor in &self.accessors {
+                // The last one to end before it, as nothing stands between them.
+                let Some((&end, &index)) = ends.range(..=accessor.range.start).next_back() else {
+                    continue;
+                };
+                ends.remove(&end);
+                ends.insert(accessor.range.end, index);
+                let symbol = &mut found[index];
+                symbol.range.end = accessor.range.end;
+                symbol.body.get_or_insert(accessor.range.start);
+                if accessor.has_body {
+                    symbol.kind = Kind::Property;
+                    symbol.is_field = false;
+                }
+            }
+        }
+        found.retain_mut(|symbol| {
+            if !symbol.is_field {
+                return true;
+            }
+            let end = symbol.body.unwrap_or(symbol.range.end);
+            let line = self.text[symbol.key..end].trim_end().find('\n');
+            let line = line.map(|length| symbol.key + length);
+            let first = self
+                .code
+                .partition_point(|code| code.start < symbol.range.start);
+            let code = self.code.get(first).map(|code| code.start);
+            let code = code.filter(|start| *start < symbol.range.end);
+            // The signature ends at the first of them.
+            let body = line.into_iter().chain(code).min();
+            symbol.body = symbol.body.into_iter().chain(body).min();
+            body.is_some()
+        });
     }
 
     fn add_comment(&mut self, range: Range<usize>) {
@@ -353,15 +431,18 @@ impl<'a> Finder<'a> {
         let (mut kind, node) =
             symbols.find_map(|(name, node)| Some((name.strip_prefix("symbol.")?, *node)))?;
         let is_member = kind == "member";
-        let is_field = kind == "fixed_field";
+        let is_fixed_field = kind == "fixed_field";
+        let is_field = kind == "field";
         if is_member {
             kind = "method";
-        } else if is_field {
+        } else if is_fixed_field {
             kind = "const";
+        } else if is_field {
+            kind = "property";
         }
         let mut kind = Kind::from_name(kind).expect("the query names a known kind");
         let name_node = captures.get("name");
-        if is_field && !self.is_constant_field(node.start_byte(), name_node?.start_byte()) {
+        if is_fixed_field && !self.is_constant_field(node.start_byte(), name_node?.start_byte()) {
             return None;
         }
         // An import in all but name.
@@ -412,7 +493,9 @@ impl<'a> Finder<'a> {
                 None => on,
             }
         } else if let Some(name) = name_node {
-            if is_c {
+            if kind == Kind::Extension && name.kind() == "user_type" {
+                self.type_path(name)?
+            } else if is_c {
                 let declared = self.declared(name)?;
                 scope = declared.scope;
                 declared.name
@@ -421,12 +504,21 @@ impl<'a> Finder<'a> {
             }
         } else {
             match kind {
+                Kind::Indexer if self.language == Language::Swift => "subscript".to_owned(),
                 Kind::Indexer => "this".to_owned(),
+                Kind::Constructor if self.language == Language::Swift => "init".to_owned(),
+                Kind::Constructor => "constructor".to_owned(),
+                Kind::Destructor => "deinit".to_owned(),
+                Kind::Object => "Companion".to_owned(),
                 Kind::Operator => self.operator_name(node)?,
                 _ => "default".to_owned(),
             }
         };
-        if let Some(receiver) = captures.get("receiver") {
+        if let Some(receiver) = captures.get("receiver")
+            && self.language == Language::Kotlin
+        {
+            scope = self.type_path(receiver).unwrap_or_default();
+        } else if let Some(receiver) = captures.get("receiver") {
             // `(r *Reader[T])`: the last word before the type arguments.
             let text = self.of(receiver).trim_matches(['(', ')', ' ']);
             let text = text.split('[').next().unwrap_or_default();
@@ -460,6 +552,7 @@ impl<'a> Finder<'a> {
             range: node.byte_range(),
             body,
             is_member,
+            is_field,
             is_file_scoped: node.kind() == "file_scoped_namespace_declaration",
         })
     }
@@ -488,7 +581,9 @@ impl<'a> Finder<'a> {
             Kind::Type if self.language == Language::Python => {
                 name.split('[').next().unwrap_or_default().trim().to_owned()
             }
-            _ if name.starts_with(['"', '\'']) => name.trim_matches(['"', '\'']).to_owned(),
+            _ if name.starts_with(['"', '\'', '`']) => {
+                name.trim_matches(['"', '\'', '`']).to_owned()
+            }
             _ => collapse(name),
         }
     }
@@ -501,6 +596,23 @@ impl<'a> Finder<'a> {
             node = inner;
         }
         collapse(self.of(node))
+    }
+
+    /// `Map::Entry` for the Kotlin or Swift type `Map.Entry<K, V>?`, and `None`
+    /// for types without a name.
+    fn type_path(&self, mut node: Node) -> Option<String> {
+        loop {
+            let mut cursor = node.walk();
+            let mut children = node.named_children(&mut cursor);
+            if node.kind() == "user_type" {
+                let parts = children.filter(|child| child.kind() == "type_identifier");
+                let parts: Vec<&str> = parts.map(|part| self.of(part).trim_matches('`')).collect();
+                return Some(parts.join("::"));
+            }
+            node = children.find(|child| {
+                ["user_type", "nullable_type", "parenthesized_type"].contains(&child.kind())
+            })?;
+        }
     }
 
     /// `operator+` or `operator string`, from a C# declaration.
@@ -820,6 +932,13 @@ impl<'a> Finder<'a> {
             text = text.lines().next().unwrap_or_default();
         }
         let text = text.trim_end_matches(['{', ' ', '\\', '\r', '\n', '\t']);
+        // What follows is the value of a property.
+        let text = match self.language {
+            Language::Kotlin | Language::Swift if symbol.body.is_some() => {
+                text.strip_suffix(" =").unwrap_or(text)
+            }
+            _ => text,
+        };
         let ends_with_colon = self.language == Language::Python && symbol.body.is_some();
         collapse(if ends_with_colon {
             text.trim_end_matches(':')

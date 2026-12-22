@@ -359,6 +359,13 @@ class HikesViewModel @Inject constructor(
         initialValue = HikesUiState(),
     )
 
+    val isReadOnly: StateFlow<Boolean> =
+        store.watch()
+            .stateIn(viewModelScope, SharingStarted.Eagerly, store.isReadOnly)
+
+    // One line needs no entry of its own.
+    private val requests = Channel<String>(capacity = 8)
+
     fun search(text: String) {
         query.value = text.trim()
     }

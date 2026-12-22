@@ -225,13 +225,14 @@ fn innermost<'a>(matches: &[&'a Symbol], line: usize) -> Vec<&'a Symbol> {
         .collect()
 }
 
-/// Leaves out what only goes along with another match: the impl blocks and the
-/// constructors of a type, and declarations of something that is defined.
+/// Leaves out what only goes along with another match: the impl blocks, the
+/// extensions and the constructors of a type, and declarations of something that is defined.
 fn without_secondary<'a>(matches: &[&'a Symbol]) -> Vec<&'a Symbol> {
+    let is_addition = |symbol: &Symbol| matches!(symbol.kind, Kind::Impl | Kind::Extension);
     let is_secondary = |symbol: &Symbol| {
         let owner = symbol.name.rsplit_once("::");
         matches.iter().any(|other| {
-            (symbol.kind == Kind::Impl && other.kind != Kind::Impl)
+            (is_addition(symbol) && !is_addition(other))
                 || (symbol.is_declaration && !other.is_declaration && other.name == symbol.name)
                 || owner.is_some_and(|(owner, name)| {
                     other.name == owner && owner.rsplit("::").next() == Some(name)

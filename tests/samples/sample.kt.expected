@@ -83,26 +83,27 @@
   327-327 const Routes::HIKE
   329-329 method Routes::hike
 332-336 class HikesUiState
-338-372 class HikesViewModel
+338-379 class HikesViewModel
   349-360 property HikesViewModel::uiState
-  362-364 method HikesViewModel::search
-  366-366 method HikesViewModel::select
-  368-371 method HikesViewModel::delete
-374-396 class MainActivity
-  378-386 method MainActivity::onCreate
-  388-391 method MainActivity::onDestroy
-  393-395 object MainActivity::Companion
-    394-394 const MainActivity::Companion::TAG
-398-406 function TrailTheme
-408-424 function HikesRoute
-426-446 function HikesScreen
-448-461 function HikeRow
-  450-451 function HikeRow::Label
-463-466 function Modifier::warning
-468-474 function HikesPreview
-476-481 function HikeRowPreview
-483-498 class RecorderTest
-  487-492 method RecorderTest::stopping empties the track
-  494-497 class RecorderTest::FakeRecorder
-    496-496 method RecorderTest::FakeRecorder::onPosition
-500-515 function main
+  362-364 property HikesViewModel::isReadOnly
+  369-371 method HikesViewModel::search
+  373-373 method HikesViewModel::select
+  375-378 method HikesViewModel::delete
+381-403 class MainActivity
+  385-393 method MainActivity::onCreate
+  395-398 method MainActivity::onDestroy
+  400-402 object MainActivity::Companion
+    401-401 const MainActivity::Companion::TAG
+405-413 function TrailTheme
+415-431 function HikesRoute
+433-453 function HikesScreen
+455-468 function HikeRow
+  457-458 function HikeRow::Label
+470-473 function Modifier::warning
+475-481 function HikesPreview
+483-488 function HikeRowPreview
+490-505 class RecorderTest
+  494-499 method RecorderTest::stopping empties the track
+  501-504 class RecorderTest::FakeRecorder
+    503-503 method RecorderTest::FakeRecorder::onPosition
+507-522 function main

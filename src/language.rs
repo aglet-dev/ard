@@ -21,10 +21,12 @@ pub enum Language {
     Java,
     CSharp,
     Ruby,
+    Kotlin,
+    Swift,
 }
 
 impl Language {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::Rust,
         Self::Python,
         Self::TypeScript,
@@ -36,6 +38,8 @@ impl Language {
         Self::Java,
         Self::CSharp,
         Self::Ruby,
+        Self::Kotlin,
+        Self::Swift,
     ];
 
     /// Judges by the extension alone. A `.h` file counts as C here; see
@@ -55,6 +59,8 @@ impl Language {
             "java" => Self::Java,
             "cs" => Self::CSharp,
             "rb" | "rake" | "gemspec" | "ru" => Self::Ruby,
+            "kt" | "kts" => Self::Kotlin,
+            "swift" => Self::Swift,
             _ => return None,
         })
     }
@@ -118,6 +124,8 @@ impl Language {
             Self::Java => "java",
             Self::CSharp => "csharp",
             Self::Ruby => "ruby",
+            Self::Kotlin => "kotlin",
+            Self::Swift => "swift",
         }
     }
 
@@ -157,6 +165,8 @@ impl Language {
             Self::Java => definition!("java", tree_sitter_java::LANGUAGE, "java"),
             Self::CSharp => definition!("csharp", tree_sitter_c_sharp::LANGUAGE, "csharp"),
             Self::Ruby => definition!("ruby", tree_sitter_ruby::LANGUAGE, "ruby"),
+            Self::Kotlin => definition!("kotlin", tree_sitter_kotlin::LANGUAGE, "kotlin"),
+            Self::Swift => definition!("swift", tree_sitter_swift::LANGUAGE, "swift"),
         }
     }
 
