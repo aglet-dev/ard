@@ -5,7 +5,7 @@ character budget.
 
 **Status: early release.** `ard read`, `outline`, `symbol`, `search` and the
 shims work. `batch`, `pack` and `mcp` are planned: they report that they are not
-implemented and exit with code 2. Release 0.1.0 has `read` and the shims only.
+implemented and exit with code 2.
 
 ## Installing
 
@@ -26,7 +26,7 @@ Ubuntu 24.04, and has no advantage otherwise.
 On Linux and macOS:
 
 ```sh
-version=0.1.0
+version=0.2.0
 target=x86_64-unknown-linux-musl   # or the one for your Mac
 url=https://github.com/aglet-dev/ard/releases/download/v$version
 curl -fLO "$url/ard-$version-$target.tar.gz"
@@ -38,7 +38,7 @@ mkdir -p ~/.local/bin
 mv "ard-$version-$target/ard" ~/.local/bin/
 ```
 
-On Windows, compare the output of `Get-FileHash ard-0.1.0-x86_64-pc-windows-msvc.zip`
+On Windows, compare the output of `Get-FileHash ard-0.2.0-x86_64-pc-windows-msvc.zip`
 with the line in `SHA256SUMS`, unpack the file and move `ard.exe` to a directory
 on `PATH`.
 
@@ -57,15 +57,26 @@ the checksum first, then remove the mark with
 `xattr -d com.apple.quarantine ~/.local/bin/ard`. Windows may show a SmartScreen
 warning for the same reason.
 
+## Use by agents
+
+`ard --help` tells an agent what it needs to start: which command to use when, how
+to go on after output that was cut short, and what the exit codes mean. One line
+in the instructions of the agent, such as `AGENTS.md`, is enough:
+
+```text
+Read and search code with `ard`. Run `ard --help` once to learn how.
+```
+
 ## Reading
 
 ```console
 $ ard src/budget.rs -s 40 --max-chars 150
-src/budget.rs | lines 40-42 of 315 | 273 remaining | utf-8 | truncated
+src/budget.rs | lines 40-42 of 322 | 280 remaining | utf-8 | truncated
   40 | /// Characters the truncation marker can take, with room to spare.
   41 | const MARKER_ROOM: usize = 64;
   42 | 
 next: ard read src/budget.rs -s 43 --max-chars 150
+outline: ard outline src/budget.rs
 ```
 
 `ard <file>` is short for `ard read <file>`. A command name always wins, so a
