@@ -35,6 +35,8 @@ file called `search` is read with `ard ./search`.
   In JSON, a cut line has a `truncated_chars` above 0.
 - UTF-8, and UTF-16 with a byte order mark, are recognized. Any other text is
   decoded with a guessed encoding, marked `(guessed)`.
+- Invalid bytes in text that is otherwise UTF-8 are shown as U+FFFD, and the
+  header gives their number. In JSON it is `replacements`.
 - A file with a NUL byte in its first 4 KB is refused as binary.
 - Files are streamed, so memory use does not depend on their size.
 

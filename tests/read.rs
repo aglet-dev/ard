@@ -88,6 +88,7 @@ fn json_output_has_the_documented_fields() {
                 "path": "a b.rs",
                 "encoding": "utf-8",
                 "encoding_guessed": false,
+                "replacements": 0,
                 "start": 1,
                 "end": 2,
                 "col": 1,
@@ -371,7 +372,12 @@ fn header_and_hints_stay_short_and_the_command_keeps_the_whole_path() {
     let nested: String = (0..12).map(|_| "目录name0123456789/").collect();
     fs::create_dir_all(dir.join(&nested)).unwrap();
     let path = format!("{nested}file.rs");
-    fs::write(dir.join(&path), numbered(3) + &"x".repeat(9000)).unwrap();
+    fs::write(dir.join(&path), numbered(3) + &"漢".repeat(9000)).unwrap();
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(dir.join(&path))
+        .unwrap();
+    std::io::Write::write_all(&mut file, b"\xff").unwrap();
     let max = usize::MAX.to_string();
     let args = [
         &path,
@@ -389,7 +395,8 @@ fn header_and_hints_stay_short_and_the_command_keeps_the_whole_path() {
         .map(|line| line.replace(&path, "").chars().count() + 1)
         .sum();
     assert!(extra <= 500, "{extra}: {output}");
-    assert!(output.lines().next().unwrap().contains("..."));
+    let header = output.lines().next().unwrap();
+    assert!(header.contains("...") && header.contains("1 invalid sequence"));
     assert!(output.contains(&format!("next: ard read {path} -s 4")));
 }
 
@@ -432,10 +439,103 @@ fn encodings_are_recognized() {
         let json = read_json(&dir, &[name]);
         assert_eq!(json["data"]["encoding"], name);
         assert_eq!(json["data"]["encoding_guessed"], guessed, "{name}");
+        assert_eq!(json["data"]["replacements"], 0, "{name}");
         assert_eq!(lines_of(&json), content.lines().collect::<Vec<_>>());
         let header = stdout(&dir, &[name]);
         let header = header.lines().next().unwrap();
         assert_eq!(header.contains("(guessed)"), guessed, "{header}");
+    }
+}
+
+#[test]
+fn damaged_utf8_stays_utf8_and_says_what_was_replaced() {
+    let dir = directory("damaged_utf8");
+    let lines: Vec<String> = (0..50)
+        .map(|n| format!("第{n}行：服务启动完成。"))
+        .collect();
+    let intact = lines.join("\n");
+    let insert = |at: usize, bytes: &[u8]| {
+        let (before, after) = intact.as_bytes().split_at(at);
+        [before, bytes, after].concat()
+    };
+    let middle = intact.find("第25").unwrap();
+    let cases = [
+        ("start", insert(0, b"\xff"), format!("\u{fffd}{intact}"), 1),
+        (
+            "middle",
+            insert(middle, b"\xff"),
+            intact.replace("第25", "\u{fffd}第25"),
+            1,
+        ),
+        (
+            "end",
+            insert(intact.len(), b"\xff"),
+            format!("{intact}\u{fffd}"),
+            1,
+        ),
+        // The last character loses one of its three bytes.
+        (
+            "cut off",
+            intact.as_bytes()[..intact.len() - 1].to_vec(),
+            format!("{}\u{fffd}", intact.strip_suffix('。').unwrap()),
+            1,
+        ),
+        // The byte splits a character, whose parts are invalid as well.
+        (
+            "inside",
+            insert(middle + 1, b"\xff"),
+            intact.replace("第25", "\u{fffd}\u{fffd}\u{fffd}\u{fffd}25"),
+            4,
+        ),
+    ];
+    for (name, bytes, expected, count) in cases {
+        fs::write(dir.join(name), bytes).unwrap();
+        let json = read_json(&dir, &[name]);
+        assert_eq!(json["data"]["encoding"], "utf-8", "{name}");
+        assert_eq!(json["data"]["encoding_guessed"], false, "{name}");
+        assert_eq!(json["data"]["replacements"], count, "{name}");
+        let expected: Vec<&str> = expected.split('\n').collect();
+        assert_eq!(lines_of(&json), expected, "{name}");
+        assert_eq!(follow_json(&dir, &[name, "--max-chars", "60"]), expected);
+        // Columns count U+FFFD as one character.
+        let json = read_json(&dir, &[name, "-s", "26", "--col", "3"]);
+        let rest: String = expected[25].chars().skip(2).collect();
+        assert_eq!(lines_of(&json), [rest], "{name}");
+    }
+    let header = |name: &str| {
+        let output = stdout(&dir, &[name, "-n", "1"]);
+        output.lines().next().unwrap().to_owned()
+    };
+    assert_eq!(
+        header("middle"),
+        "middle | lines 1-1 of 50 | 49 remaining | \
+         utf-8, 1 invalid sequence in the file replaced by U+FFFD | not truncated"
+    );
+    assert!(header("inside").contains("4 invalid sequences"));
+}
+
+#[test]
+fn short_and_mostly_ascii_legacy_text_is_not_taken_for_damaged_utf8() {
+    let dir = directory("short_legacy");
+    let ascii = numbered(300);
+    let cases = [
+        (encoding_rs::GBK, "// 配置文件\nint x;\n"),
+        (encoding_rs::GBK, "# 读取配置文件并返回\n"),
+        (encoding_rs::SHIFT_JIS, "// 設定ファイル\nint x;\n"),
+        (encoding_rs::EUC_JP, "// 設定ファイル\nint x;\n"),
+        (encoding_rs::WINDOWS_1252, "déjà vu\n"),
+    ];
+    for (encoding, content) in cases {
+        for before in ["", &ascii] {
+            let content = format!("{before}{content}");
+            let (bytes, ..) = encoding.encode(&content);
+            fs::write(dir.join("f"), bytes).unwrap();
+            let json = read_json(&dir, &["f"]);
+            let name = encoding.name().to_lowercase();
+            assert_eq!(json["data"]["encoding"], name, "{content}");
+            assert_eq!(json["data"]["replacements"], 0, "{content}");
+            assert_eq!(lines_of(&json), content.lines().collect::<Vec<_>>());
+        }
     }
 }
 

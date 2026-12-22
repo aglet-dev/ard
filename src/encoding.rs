@@ -4,30 +4,48 @@ use std::fs::File;
 use std::io::{self, Read, Seek};
 
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
-use encoding_rs::{CoderResult, DecoderResult, Encoding, UTF_8, UTF_16BE, UTF_16LE};
+use encoding_rs::{Decoder, DecoderResult, Encoding, UTF_8, UTF_16BE, UTF_16LE};
 
 /// A NUL byte within this many leading bytes marks a file as binary.
 const BINARY_CHECK_BYTES: u64 = 4096;
 const CHUNK_BYTES: usize = 64 * 1024;
+/// A file with malformed bytes still counts as UTF-8 if it holds more than
+/// this many bytes of valid multi-byte characters per malformed sequence.
+/// Legacy text forms such characters by chance only: GBK, Shift_JIS and the
+/// like stay below one byte, and only very short texts get near the limit.
+const UTF8_BYTES_PER_ERROR: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextEncoding {
     encoding: &'static Encoding,
-    has_bom: bool,
-    /// Whether the encoding was inferred from the content. Guesses can be
-    /// wrong, above all for short files.
-    pub guessed: bool,
+    basis: Basis,
+}
+
+/// What an encoding was derived from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Basis {
+    ByteOrderMark,
+    /// UTF-8 is the default until a malformed byte turns up.
+    Presumed,
+    /// The non-ASCII bytes of the whole file.
+    Content,
 }
 
 impl TextEncoding {
     /// Lower-case name, such as `utf-8`, `utf-8-bom`, `utf-16le` or `gbk`.
     pub fn name(&self) -> String {
         let name = self.encoding.name().to_ascii_lowercase();
-        if self.has_bom && self.encoding == UTF_8 {
+        if self.basis == Basis::ByteOrderMark && self.encoding == UTF_8 {
             name + "-bom"
         } else {
             name
         }
+    }
+
+    /// Whether this is a guess at a legacy encoding. Guesses can be wrong,
+    /// above all for short files.
+    pub fn is_guessed(&self) -> bool {
+        self.basis == Basis::Content && self.encoding != UTF_8
     }
 }
 
@@ -46,58 +64,85 @@ pub fn sniff(file: &mut File) -> io::Result<Option<TextEncoding>> {
     }
     Ok(Some(TextEncoding {
         encoding: bom.unwrap_or(UTF_8),
-        has_bom: bom.is_some(),
-        guessed: false,
+        basis: bom.map_or(Basis::Presumed, |_| Basis::ByteOrderMark),
     }))
 }
 
-/// Guesses the encoding of a file that is not UTF-8.
-pub fn guess(file: &mut File) -> io::Result<TextEncoding> {
+/// Tells damaged UTF-8 from a legacy encoding, which is then guessed. For
+/// files that are not valid UTF-8.
+pub fn identify(file: &mut File) -> io::Result<TextEncoding> {
     let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
+    let mut utf8 = UTF_8.new_decoder_without_bom_handling();
+    let mut text = String::with_capacity(2 * CHUNK_BYTES);
+    let (mut multi_byte, mut errors) = (0, 0);
     for_each_chunk(file, |chunk, last| {
         detector.feed(chunk, last);
-        true
+        decode_chunk(&mut utf8, chunk, last, &mut text, |piece, malformed| {
+            multi_byte += piece.bytes().filter(|byte| !byte.is_ascii()).count();
+            errors += usize::from(malformed);
+            true
+        })
     })?;
+    let encoding = if multi_byte > UTF8_BYTES_PER_ERROR * errors {
+        UTF_8
+    } else {
+        detector.guess(None, Utf8Detection::Deny)
+    };
     Ok(TextEncoding {
-        encoding: detector.guess(None, Utf8Detection::Deny),
-        has_bom: false,
-        guessed: true,
+        encoding,
+        basis: Basis::Content,
     })
 }
 
-/// Decodes the whole file and passes the text to `sink` piece by piece.
+/// Decodes the whole file and passes the text to `sink` piece by piece. Every
+/// malformed sequence becomes one U+FFFD; returns how many there were.
 ///
-/// Returns `false` as soon as a file that was only presumed to be UTF-8 turns
-/// out not to be. In every other encoding, malformed bytes become U+FFFD.
+/// Returns `None` as soon as a file that was only presumed to be UTF-8 turns
+/// out to be malformed.
 pub fn decode(
     file: &mut File,
     encoding: TextEncoding,
     mut sink: impl FnMut(&str),
-) -> io::Result<bool> {
-    let strict = encoding.encoding == UTF_8 && !encoding.has_bom;
+) -> io::Result<Option<usize>> {
     let mut decoder = encoding.encoding.new_decoder_with_bom_removal();
     let mut text = String::with_capacity(2 * CHUNK_BYTES);
-    for_each_chunk(file, |mut chunk, last| {
-        loop {
-            text.clear();
-            let (done, consumed) = if strict {
-                let (result, consumed) =
-                    decoder.decode_to_string_without_replacement(chunk, &mut text, last);
-                if let DecoderResult::Malformed(..) = result {
-                    return false;
-                }
-                (result == DecoderResult::InputEmpty, consumed)
-            } else {
-                let (result, consumed, _) = decoder.decode_to_string(chunk, &mut text, last);
-                (result == CoderResult::InputEmpty, consumed)
-            };
-            sink(&text);
-            if done {
-                return true;
+    let mut errors = 0;
+    let finished = for_each_chunk(file, |chunk, last| {
+        decode_chunk(&mut decoder, chunk, last, &mut text, |piece, malformed| {
+            if malformed && encoding.basis == Basis::Presumed {
+                return false;
             }
-            chunk = &chunk[consumed..];
+            sink(piece);
+            if malformed {
+                sink("\u{FFFD}");
+                errors += 1;
+            }
+            true
+        })
+    })?;
+    Ok(finished.then_some(errors))
+}
+
+/// Passes valid text to `visit`, and whether a malformed sequence follows it.
+/// Stops, returning `false`, when `visit` does. `text` is a reused buffer.
+fn decode_chunk(
+    decoder: &mut Decoder,
+    mut chunk: &[u8],
+    last: bool,
+    text: &mut String,
+    mut visit: impl FnMut(&str, bool) -> bool,
+) -> bool {
+    loop {
+        text.clear();
+        let (result, consumed) = decoder.decode_to_string_without_replacement(chunk, text, last);
+        if !visit(text, matches!(result, DecoderResult::Malformed(..))) {
+            return false;
         }
-    })
+        if result == DecoderResult::InputEmpty {
+            return true;
+        }
+        chunk = &chunk[consumed..];
+    }
 }
 
 /// Reads the file from its start. The last call has `last` set and an empty

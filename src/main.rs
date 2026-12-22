@@ -48,7 +48,8 @@ enum Command {
     #[command(after_help = "\
         Output that does not fit the budget ends with the command that continues it.\n\
         Files that are not UTF-8 or UTF-16 with a byte order mark are decoded with a\n\
-        guessed encoding, which the header names. Binary files are refused.")]
+        guessed encoding, which the header names. Invalid bytes in UTF-8 text are\n\
+        replaced by U+FFFD and counted in the header. Binary files are refused.")]
     Read(ReadArgs),
     #[command(external_subcommand)]
     Planned(Vec<OsString>),

@@ -35,6 +35,8 @@ pub struct ReadData {
     pub path: String,
     pub encoding: String,
     pub encoding_guessed: bool,
+    /// Malformed byte sequences in the whole file. Each is shown as U+FFFD.
+    pub replacements: usize,
     pub start: usize,
     /// Last line shown; 0 for an empty file.
     pub end: usize,
@@ -80,11 +82,13 @@ pub fn read(path: &Path, selection: Selection, config: &Config) -> Result<Readin
         ));
     };
     let mut scanner = Scanner::new(selection, config);
-    if !encoding::decode(&mut file, encoding, |text| scanner.push(text)).map_err(failed)? {
-        encoding = encoding::guess(&mut file).map_err(failed)?;
+    let mut decoded = encoding::decode(&mut file, encoding, |text| scanner.push(text));
+    if let Ok(None) = decoded {
+        encoding = encoding::identify(&mut file).map_err(failed)?;
         scanner = Scanner::new(selection, config);
-        encoding::decode(&mut file, encoding, |text| scanner.push(text)).map_err(failed)?;
+        decoded = encoding::decode(&mut file, encoding, |text| scanner.push(text));
     }
+    let replacements = decoded.map_err(failed)?.unwrap_or_default();
     let total_lines = scanner.finish();
 
     let (start, col) = (scanner.start, scanner.col);
@@ -118,7 +122,8 @@ pub fn read(path: &Path, selection: Selection, config: &Config) -> Result<Readin
         data: ReadData {
             path: path.to_string_lossy().into_owned(),
             encoding: encoding.name(),
-            encoding_guessed: encoding.guessed,
+            encoding_guessed: encoding.is_guessed(),
+            replacements,
             start,
             end,
             col,
@@ -217,13 +222,20 @@ impl Reading {
         } else {
             ""
         };
+        let replaced = match data.replacements {
+            0 => String::new(),
+            count => format!(
+                ", {} in the file replaced by U+FFFD",
+                plural(count, "invalid sequence")
+            ),
+        };
         let state = if self.hidden.is_empty() {
             "not truncated"
         } else {
             "truncated"
         };
         format!(
-            "{path} | {range} | {} remaining | {}{guessed} | {state}",
+            "{path} | {range} | {} remaining | {}{guessed}{replaced} | {state}",
             data.remaining_lines, data.encoding
         )
     }
