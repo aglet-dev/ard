@@ -2,4 +2,8 @@
 
 pub mod budget;
 pub mod config;
+pub mod encoding;
 pub mod model;
+pub mod reader;
+pub mod resume;
+pub mod similar;
