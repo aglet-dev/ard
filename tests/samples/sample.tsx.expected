@@ -1,0 +1,31 @@
+4-10 interface Recipe
+12-12 type Theme
+14-19 interface BoxProps
+22-22 variable ThemeContext
+24-24 variable MAX_MINUTES
+25-27 function useTheme
+29-41 function useDebounced
+43-55 function Box
+57-62 interface ListProps
+  60-60 method ListProps::keyOf
+  61-61 method ListProps::render
+64-76 function List
+78-78 function Badge
+80-88 variable labels
+  82-82 method labels::minutes
+  84-87 method labels::found
+90-103 variable RecipeRow
+  95-95 function RecipeRow::pick
+105-116 namespace Filters
+  106-106 type Filters::Predicate
+  108-108 function Filters::quick
+  110-115 function Filters::text
+118-118 enum Mode
+120-123 interface BrowserProps
+129-170 function RecipeBrowser
+  147-149 function RecipeBrowser::onQuery
+  151-154 function RecipeBrowser::toggleMode
+172-185 class default
+  173-173 const default::VERSION
+  175-175 method default::constructor
+  178-184 method default::render

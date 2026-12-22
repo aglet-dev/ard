@@ -45,6 +45,42 @@ fn reading_200_lines_of_a_1_mb_file_takes_less_than_15_ms() {
     assert!(read < Duration::from_millis(15), "{read:?}");
 }
 
+#[test]
+#[ignore = "measures time"]
+fn an_outline_of_5000_lines_takes_about_30_ms() {
+    let dir = directory("performance_outline");
+    let samples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/samples");
+    let mut slow = Vec::new();
+    for name in [
+        "rs", "py", "ts", "tsx", "jsx", "go", "c", "cpp", "java", "cs", "rb",
+    ] {
+        let file = format!("sample.{name}");
+        let source = std::fs::read_to_string(samples.join(&file)).unwrap();
+        // Ruby stops reading at this mark.
+        let lines = source.lines().take_while(|line| *line != "__END__");
+        let lines: Vec<&str> = lines.collect();
+        let lines: Vec<&str> = lines.iter().copied().cycle().take(5000).collect();
+        std::fs::write(dir.join(&file), lines.join("\n")).unwrap();
+        // The goal is 30 ms. GitHub's machines differ by half in speed, and only
+        // the faster ones reach it, apart from C and C++, where building the
+        // syntax tree alone takes about 25 ms. The limits leave room for that,
+        // and still show when an outline gets much slower.
+        let is_c = ["c", "cpp"].contains(&name);
+        let limit = Duration::from_millis(if is_c { 90 } else { 60 });
+        let measure = || p95(&dir, &["outline", &file]);
+        let mut time = measure();
+        if time >= limit {
+            // The machine may have been busy.
+            time = time.min(measure());
+        }
+        println!("p95 of 100 runs: outline of 5000 lines of .{name} {time:.2?}");
+        if time >= limit {
+            slow.push((name, time));
+        }
+    }
+    assert!(slow.is_empty(), "{slow:?}");
+}
+
 /// 10,000 source files of 1 to 12 KB, 65 MB in all, in 500 directories, with
 /// ignore files on two levels and 500 more files that they exclude.
 fn repository(dir: &std::path::Path) {

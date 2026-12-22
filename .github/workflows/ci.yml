@@ -39,8 +39,16 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y zsh
       - run: rustup target add ${{ matrix.target }}
+      # The grammars are C code.
+      - if: endsWith(matrix.target, '-musl')
+        run: sudo apt-get install -y musl-tools
       - run: cargo clippy --all-targets --locked --target ${{ matrix.target }} -- -D warnings
       - run: cargo test --locked --no-fail-fast --target ${{ matrix.target }}
       - run: cargo build --release --locked --target ${{ matrix.target }}
+      # Every language is optional.
+      - if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          cargo clippy --locked --no-default-features -- -D warnings
+          cargo clippy --locked --no-default-features --features python -- -D warnings
       - if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: cargo test --release --locked --target ${{ matrix.target }} --test performance -- --ignored --nocapture --test-threads=1

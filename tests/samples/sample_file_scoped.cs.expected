@@ -1,0 +1,21 @@
+6-6 namespace Harbour::Tides
+8-9 enum Harbour::Tides::TideKind
+11-17 record Harbour::Tides::Turn
+  14-14 property Harbour::Tides::Turn::IsSpring
+  16-16 method Harbour::Tides::Turn::ToString
+19-19 delegate Harbour::Tides::Correction
+22-28 interface Harbour::Tides::ITable
+  24-24 property Harbour::Tides::ITable::Port
+  26-27 method Harbour::Tides::ITable::On
+30-80 class Harbour::Tides::SimpleTable
+  36-37 const Harbour::Tides::SimpleTable::Step
+  39-39 const Harbour::Tides::SimpleTable::Mean
+  44-44 constructor Harbour::Tides::SimpleTable::SimpleTable
+  46-51 constructor Harbour::Tides::SimpleTable::SimpleTable
+  53-53 property Harbour::Tides::SimpleTable::Port
+  55-55 indexer Harbour::Tides::SimpleTable::this
+  57-70 method Harbour::Tides::SimpleTable::On
+    62-67 function Harbour::Tides::SimpleTable::On::Make
+  72-79 class Harbour::Tides::SimpleTable::Berths
+    75-75 const Harbour::Tides::SimpleTable::Berths::Quay
+    77-78 method Harbour::Tides::SimpleTable::Berths::Fits

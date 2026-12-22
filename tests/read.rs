@@ -64,7 +64,8 @@ fn text_output_has_a_header_numbered_lines_and_the_next_command() {
         "a.rs | lines 9-10 of 500 | 490 remaining | utf-8 | truncated\n   \
          9 | line 9\n  \
          10 | line 10\n\
-         next: ard read a.rs -s 11 --max-chars 32\n"
+         next: ard read a.rs -s 11 --max-chars 32\n\
+         outline: ard outline a.rs\n"
     );
 }
 

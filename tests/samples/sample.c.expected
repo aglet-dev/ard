@@ -1,0 +1,84 @@
+15-15 macro STORE_VERSION
+16-16 macro LINE_MAX_LEN
+17-17 macro MIN
+19-20 macro COUNT_OF
+23-23 macro ARENA_BLOCK
+27-27 macro PRINTF_LIKE
+28-28 macro NORETURN
+30-30 macro PRINTF_LIKE
+34-41 macro FAIL_IF
+45-45 type byte
+46-46 type hash_t
+47-48 type compare_fn
+49-49 type name_buffer
+51-56 type status_t
+58-62 type value_kind
+67-67 type arena_t
+69-74 type block_t
+  69-74 struct block
+76-80 struct arena
+82-88 type value_t
+90-96 struct buffer
+98-101 union word
+103-116 struct table
+  105-109 struct table::slot
+  110-113 enum table::order
+118-122 struct store
+124-124 enum exit_code
+126-126 function arena_alloc
+127-127 function arena_text
+128-128 function arena_free
+130-135 function buffer_add
+137-137 function die
+138-138 function hash_text
+139-139 function table_find
+140-140 function table_grow
+144-144 function store_set
+145-145 function store_get
+146-146 function store_remove
+148-148 variable verbose
+150-150 variable line_number
+152-153 variable on_fatal
+154-154 variable compare_keys
+155-159 variable classify
+161-166 variable status_names
+168-171 variable counters
+173-179 variable allowed
+  173-176 struct limits
+181-184 variable defaults
+  181-184 struct settings
+190-211 function arena_alloc
+213-222 function arena_text
+224-232 function arena_free
+234-261 function buffer_add
+263-263 function buffer_free
+265-283 function die
+286-292 function trace
+293-293 macro TRACE
+295-295 macro TRACE
+299-304 function hash_text
+306-315 function hash_text
+320-338 function table_find
+340-358 function table_grow
+360-363 function descending
+365-368 function ascending
+370-374 function pick_order
+376-393 function table_keys
+397-421 function store_set
+423-436 function store_get
+438-462 function store_remove
+466-470 type request_t
+472-476 type command_fn
+478-491 function run_set
+493-505 function run_get
+507-512 function run_delete
+514-525 function run_list
+527-547 function run_stats
+  529-533 struct run_stats::row
+549-558 variable commands
+  549-552 struct command
+560-587 function split
+589-603 function execute
+606-606 variable demo
+608-619 function main
+621-644 function main

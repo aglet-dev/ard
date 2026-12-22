@@ -86,6 +86,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup target add "$TARGET"
+      # The grammars are C code.
+      - if: endsWith(matrix.target, '-musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: cargo build --release --locked --target "$TARGET"
       - name: Pack
         run: |

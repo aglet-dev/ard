@@ -102,6 +102,15 @@ impl<T: Serialize> Envelope<T> {
         self
     }
 
+    /// A failure that leaves something to choose from.
+    pub fn failure_with(command: &'static str, error: Error, data: T) -> Self {
+        Self {
+            ok: false,
+            error: Some(error),
+            ..Self::success(command, data)
+        }
+    }
+
     /// `T` must hold strings, not `Path`s: a non-UTF-8 path cannot be
     /// serialized, so commands convert paths before they get here.
     pub fn to_json(&self) -> String {

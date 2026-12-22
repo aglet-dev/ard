@@ -435,7 +435,7 @@ impl SearchResult {
         if let Some((path, resume)) = self.cut.first() {
             let label = match resume {
                 Resume::Column { line, .. } => format!("rest of line {line}"),
-                Resume::Line { .. } => "next".to_owned(),
+                _ => "next".to_owned(),
             };
             hint(&label, &resume.args(path, limits));
         }

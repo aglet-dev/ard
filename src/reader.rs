@@ -13,8 +13,10 @@ use serde::Serialize;
 use crate::budget::{Budget, ClippedLine, elide_middle};
 use crate::config::{Config, Overrides};
 use crate::encoding;
+use crate::language::Language;
 use crate::model::{Envelope, Error, ErrorCode};
-use crate::resume::{Resume, command_line, json_args};
+use crate::resume::{self, Resume, command_line, json_args};
+use crate::syntax;
 
 /// Header and hints share 500 characters, not counting paths in commands.
 pub(crate) const MAX_HEADER_PATH: usize = 120;
@@ -62,6 +64,8 @@ pub struct Reading {
     /// Every place where requested text was left out. Lines that were not
     /// reached come first, then the ends of long lines.
     pub hidden: Vec<Resume>,
+    /// `ard outline` can be used on the file.
+    has_outline: bool,
 }
 
 pub fn read(path: &Path, selection: Selection, config: &Config) -> Result<Reading, Error> {
@@ -78,10 +82,7 @@ pub fn read(path: &Path, selection: Selection, config: &Config) -> Result<Readin
     let failed = |error| cannot_read(path, &error);
     let mut file = open(path).map_err(failed)?;
     let Some(mut encoding) = encoding::sniff(&mut file).map_err(failed)? else {
-        return Err(Error::new(
-            ErrorCode::Binary,
-            format!("'{}' is a binary file", path.display()),
-        ));
+        return Err(binary(path));
     };
     let mut scan = |selection| {
         let mut scanner = Scanner::new(selection, config);
@@ -137,6 +138,10 @@ pub fn read(path: &Path, selection: Selection, config: &Config) -> Result<Readin
         col: col + line.text.chars().count(),
     });
     let hidden = not_reached.into_iter().chain(cut).collect();
+    let has_outline = Language::supported(path).is_ok()
+        && file
+            .metadata()
+            .is_ok_and(|file| file.len() <= syntax::MAX_BYTES);
     let end = scanner.lines.last().map_or(0, |line| line.n);
     Ok(Reading {
         data: ReadData {
@@ -152,6 +157,7 @@ pub fn read(path: &Path, selection: Selection, config: &Config) -> Result<Readin
             lines: scanner.lines,
         },
         hidden,
+        has_outline,
     })
 }
 
@@ -173,6 +179,39 @@ pub(crate) fn cannot_read(path: &Path, error: &io::Error) -> Error {
         ErrorCode::Io,
         format!("cannot read '{}': {error}", path.display()),
     )
+}
+
+pub(crate) fn binary(path: &Path) -> Error {
+    Error::new(
+        ErrorCode::Binary,
+        format!("'{}' is a binary file", path.display()),
+    )
+}
+
+/// A path as headers show it: on one line and not too long.
+pub(crate) fn header_path(path: &str) -> String {
+    let escaped = on_one_line(path);
+    elide_middle(&escaped, MAX_HEADER_PATH).into_owned()
+}
+
+pub(crate) fn encoding_note(encoding: &str, is_guessed: bool, replacements: usize) -> String {
+    let guessed = if is_guessed { " (guessed)" } else { "" };
+    let replaced = match replacements {
+        0 => String::new(),
+        count => format!(
+            ", {} in the file replaced by U+FFFD",
+            plural(count, "invalid sequence")
+        ),
+    };
+    format!("{encoding}{guessed}{replaced}")
+}
+
+pub(crate) fn truncation_note(is_truncated: bool) -> &'static str {
+    if is_truncated {
+        "truncated"
+    } else {
+        "not truncated"
+    }
 }
 
 pub(crate) fn plural(count: usize, noun: &str) -> String {
@@ -201,16 +240,28 @@ impl Reading {
     pub fn to_text(&self, path: &Path, limits: &Overrides) -> String {
         let mut out = self.header();
         out.push('\n');
+        self.push_body(&mut out, path, limits);
+        let stopped = matches!(self.hidden.first(), Some(Resume::Line { .. }));
+        if stopped
+            && self.has_outline
+            && let Some(command) = command_line(&resume::outline_args(path))
+        {
+            let _ = writeln!(out, "outline: {command}");
+        }
+        out
+    }
+
+    /// The numbered lines, and the commands for hidden text.
+    pub(crate) fn push_body(&self, out: &mut String, path: &Path, limits: &Overrides) {
         for line in &self.data.lines {
-            out += &line_prefix(line.n);
+            *out += &line_prefix(line.n);
             let shown = ClippedLine {
                 text: &line.text,
                 truncated_chars: line.truncated_chars,
             };
             let _ = writeln!(out, "{shown}");
         }
-        self.push_hints(&mut out, path, limits);
-        out
+        self.push_hints(out, path, limits);
     }
 
     pub fn to_envelope(self, path: &Path, limits: &Overrides) -> Envelope<ReadData> {
@@ -224,8 +275,6 @@ impl Reading {
 
     fn header(&self) -> String {
         let data = &self.data;
-        let escaped = on_one_line(&data.path);
-        let path = elide_middle(&escaped, MAX_HEADER_PATH);
         let total = data.total_lines;
         let range = match &data.lines[..] {
             [] => "empty file".to_owned(),
@@ -240,26 +289,12 @@ impl Reading {
             }
             _ => format!("lines {}-{} of {total}", data.start, data.end),
         };
-        let guessed = if data.encoding_guessed {
-            " (guessed)"
-        } else {
-            ""
-        };
-        let replaced = match data.replacements {
-            0 => String::new(),
-            count => format!(
-                ", {} in the file replaced by U+FFFD",
-                plural(count, "invalid sequence")
-            ),
-        };
-        let state = if self.hidden.is_empty() {
-            "not truncated"
-        } else {
-            "truncated"
-        };
         format!(
-            "{path} | {range} | {} remaining | {}{guessed}{replaced} | {state}",
-            data.remaining_lines, data.encoding
+            "{} | {range} | {} remaining | {} | {}",
+            header_path(&data.path),
+            data.remaining_lines,
+            encoding_note(&data.encoding, data.encoding_guessed, data.replacements),
+            truncation_note(!self.hidden.is_empty()),
         )
     }
 

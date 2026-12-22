@@ -1,0 +1,79 @@
+18-19 const MaxWeight
+21-21 const defaultHall
+23-25 const beltMin
+23-25 const beltMax
+27-28 type Class
+32-33 const Economy
+34-34 const Standard
+35-35 const Express
+37-40 const Medical
+44-44 const kilo
+46-48 const tonne
+52-52 const unitSmall
+52-52 const unitLarge
+57-57 variable ErrTooHeavy
+58-59 variable ErrNoRoute
+61-64 variable errClosed
+67-72 variable classNames
+74-83 variable banner
+85-85 variable started
+85-85 variable finished
+91-97 variable config
+99-100 type Weight
+102-108 method Weight::String
+110-110 method Class::String
+113-123 struct Parcel
+125-126 type Filter
+128-128 type chuteID
+130-143 interface Router
+  134-135 method Router::Route
+  136-136 method Router::Towns
+  137-142 method Router::Learn
+146-149 interface Number
+151-155 struct Pair
+157-157 struct empty
+159-159 interface Closer
+  159-159 method Closer::Close
+161-168 function Sum
+170-174 struct Counter
+176-179 function NewCounter
+181-186 method Counter::Add
+188-206 method Counter::Top
+208-208 method Counter::Close
+209-213 struct TableRouter
+215-254 function NewTableRouter
+  217-221 struct NewTableRouter::entry
+256-263 method TableRouter::Route
+265-274 method TableRouter::Learn
+276-283 method TableRouter::Towns
+285-287 method TableRouter::String
+289-294 struct chute
+298-298 method chute::Kind
+300-307 method chute::weight
+309-313 method chute::drop
+315-319 struct Batch
+321-322 type Option
+324-329 function WithFilter
+331-331 function WithLimit
+333-342 struct Hall
+344-359 function NewHall
+361-404 method Hall::Accept
+406-433 method Hall::Close
+  408-409 type Hall::Close::byChute
+  411-415 struct Hall::Close::summary
+  416-419 interface Hall::Close::printer
+    417-418 method Hall::Close::printer::print
+435-441 struct Belt
+443-454 function NewBelt
+456-494 method Belt::Run
+496-497 method Belt::Put
+499-503 method Belt::Close
+508-514 variable rules
+515-520 variable routes
+515-520 variable sample
+523-525 function init
+527-534 function init
+536-552 function makeParcels
+554-567 function describe
+569-602 function run
+604-611 function main

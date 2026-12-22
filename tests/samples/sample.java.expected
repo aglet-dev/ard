@@ -1,0 +1,103 @@
+28-36 annotation TimerThread
+39-39 annotation Experimental
+41-99 enum Quantity
+  51-66 const Quantity::LIGHT
+    53-59 method Quantity::LIGHT::format
+    62-65 method Quantity::LIGHT::plausible
+  67-67 const Quantity::SOIL_MOISTURE
+    67-67 method Quantity::SOIL_MOISTURE::format
+  69-69 const Quantity::BY_NAME
+  80-84 constructor Quantity::Quantity
+  88-90 method Quantity::parse
+  92-94 method Quantity::format
+  96-98 method Quantity::plausible
+101-133 record Reading
+  105-108 const Reading::ORDER
+  110-117 constructor Reading::Reading
+  119-121 constructor Reading::Reading
+  123-126 method Reading::compareTo
+  129-132 method Reading::toString
+135-205 interface Command
+  140-141 const Command::URGENT
+  143-143 const Command::NORMAL
+  145-146 method Command::device
+  148-150 method Command::priority
+  152-157 record Command::Open
+    154-156 constructor Command::Open::Open
+  159-159 record Command::Switch
+  162-170 record Command::Pump
+    166-169 method Command::Pump::priority
+  172-179 class Command::Nothing
+    174-174 const Command::Nothing::INSTANCE
+    176-176 constructor Command::Nothing::Nothing
+    178-178 method Command::Nothing::device
+  181-183 method Command::nothing
+  185-187 method Command::quote
+  189-204 method Command::describe
+207-294 class RingBuffer
+  210-212 const RingBuffer::DEFAULT_CAPACITY
+  218-220 constructor RingBuffer::RingBuffer
+  222-232 constructor RingBuffer::RingBuffer
+  234-243 method RingBuffer::add
+  245-252 method RingBuffer::add
+  254-260 method RingBuffer::get
+  262-262 method RingBuffer::size
+  264-283 method RingBuffer::iterator
+    269-272 method RingBuffer::iterator::hasNext
+    274-281 method RingBuffer::iterator::next
+  285-293 method RingBuffer::map
+296-330 interface Rule
+  299-310 const Rule::IDLE
+    301-304 method Rule::IDLE::apply
+    306-309 method Rule::IDLE::toString
+  312-312 method Rule::apply
+  314-317 method Rule::when
+  319-329 method Rule::threshold
+    321-327 method Rule::threshold::apply
+332-344 class ParseException
+  334-334 const ParseException::serialVersionUID
+  336-338 constructor ParseException::ParseException
+  340-343 constructor ParseException::ParseException
+346-438 class ReadingParser
+  352-352 const ReadingParser::SEPARATOR
+  354-359 const ReadingParser::HELP
+  361-363 constructor ReadingParser::ReadingParser
+  365-397 method ReadingParser::parse
+    367-388 class ReadingParser::parse::Cursor
+      372-380 method ReadingParser::parse::Cursor::advance
+      382-383 method ReadingParser::parse::Cursor::line
+      385-387 method ReadingParser::parse::Cursor::number
+  399-437 method ReadingParser::parse
+    410-414 record ReadingParser::parse::Fields
+      411-413 method ReadingParser::parse::Fields::of
+440-485 class Statistics
+  443-460 class Statistics::Summary
+    450-455 method Statistics::Summary::add
+    457-459 method Statistics::Summary::mean
+  464-466 method Statistics::add
+  468-484 method Statistics::report
+487-612 class Controller
+  493-494 enum Controller::State
+  496-502 interface Controller::Listener
+    498-498 method Controller::Listener::onCommand
+    500-501 method Controller::Listener::onClose
+  504-521 class Controller::Builder
+    509-512 method Controller::Builder::rule
+    514-516 method Controller::Builder::rule
+    518-520 method Controller::Builder::build
+  531-534 method Controller::onCommand
+  537-541 constructor Controller::Controller
+  543-545 method Controller::listen
+  547-569 method Controller::accept
+  574-592 method Controller::trend
+    575-577 interface Controller::trend::Matcher
+      576-576 method Controller::trend::Matcher::matches
+    578-578 enum Controller::trend::Side
+  594-603 method Controller::flush
+  605-605 method Controller::statistics
+  607-611 method Controller::close
+614-647 class GreenhouseDemo
+  615-619 const GreenhouseDemo::INPUT
+  621-646 method GreenhouseDemo::main
+    629-632 method GreenhouseDemo::main::onCommand
+    634-637 method GreenhouseDemo::main::onClose

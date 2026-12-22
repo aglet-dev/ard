@@ -1,0 +1,171 @@
+//! The languages of `ard outline`: file extensions, grammars and queries.
+//!
+//! A query in `queries/` names what to list. Its captures are explained in
+//! `syntax.rs`.
+
+use std::path::Path;
+
+use crate::model::{Error, ErrorCode};
+use crate::resume::{command_line, read_args};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Language {
+    Rust,
+    Python,
+    TypeScript,
+    Tsx,
+    JavaScript,
+    Go,
+    C,
+    Cpp,
+    Java,
+    CSharp,
+    Ruby,
+}
+
+impl Language {
+    pub const ALL: [Self; 11] = [
+        Self::Rust,
+        Self::Python,
+        Self::TypeScript,
+        Self::Tsx,
+        Self::JavaScript,
+        Self::Go,
+        Self::C,
+        Self::Cpp,
+        Self::Java,
+        Self::CSharp,
+        Self::Ruby,
+    ];
+
+    /// Judges by the extension alone. A `.h` file counts as C here; see
+    /// `refine`.
+    pub fn of(path: &Path) -> Option<Self> {
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+        Some(match extension.as_str() {
+            "rs" => Self::Rust,
+            "py" | "pyi" | "pyw" => Self::Python,
+            "ts" | "mts" | "cts" => Self::TypeScript,
+            "tsx" => Self::Tsx,
+            "js" | "jsx" | "mjs" | "cjs" => Self::JavaScript,
+            "go" => Self::Go,
+            "c" | "h" => Self::C,
+            "cc" | "cpp" | "cxx" | "c++" | "hh" | "hpp" | "hxx" | "h++" | "ipp" | "tpp" | "tcc"
+            | "inl" => Self::Cpp,
+            "java" => Self::Java,
+            "cs" => Self::CSharp,
+            "rb" | "rake" | "gemspec" | "ru" => Self::Ruby,
+            _ => return None,
+        })
+    }
+
+    /// Like `of`, for this build and with an error to show.
+    pub fn supported(path: &Path) -> Result<Self, Error> {
+        let language = Self::of(path);
+        if let Some(language) = language.filter(|language| language.definition().is_some()) {
+            return Ok(language);
+        }
+        let what = match (language, path.extension()) {
+            (Some(language), _) => format!("this build does not support {}", language.name()),
+            (None, Some(extension)) => {
+                format!("'.{}' files are not supported", extension.display())
+            }
+            (None, None) => "files without an extension are not supported".to_owned(),
+        };
+        let instead = command_line(&read_args(path));
+        let instead = instead.map_or(String::new(), |command| format!("; use '{command}'"));
+        Err(Error::new(ErrorCode::UnsupportedLanguage, what + &instead))
+    }
+
+    /// Tells C++ headers called `.h` from C by the declarations C lacks.
+    pub fn refine(self, path: &Path, text: &str) -> Self {
+        let is_header = path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("h"));
+        let marks = [
+            "class ",
+            "namespace ",
+            "namespace{",
+            "template ",
+            "template<",
+            "using ",
+            "public:",
+            "protected:",
+            "private:",
+            "constexpr ",
+        ];
+        let is_cpp = |line: &str| marks.iter().any(|mark| line.starts_with(mark));
+        if is_header
+            && Self::Cpp.definition().is_some()
+            && text.lines().any(|line| is_cpp(line.trim_start()))
+        {
+            Self::Cpp
+        } else {
+            self
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::Python => "python",
+            Self::TypeScript => "typescript",
+            Self::Tsx => "tsx",
+            Self::JavaScript => "javascript",
+            Self::Go => "go",
+            Self::C => "c",
+            Self::Cpp => "cpp",
+            Self::Java => "java",
+            Self::CSharp => "csharp",
+            Self::Ruby => "ruby",
+        }
+    }
+
+    /// Grammar and query, or `None` if the feature of the language is off.
+    pub fn definition(self) -> Option<(tree_sitter::Language, &'static str)> {
+        macro_rules! definition {
+            ($feature:literal, $grammar:expr, $query:literal) => {{
+                #[cfg(feature = $feature)]
+                let definition = Some((
+                    $grammar.into(),
+                    include_str!(concat!("../queries/", $query, ".scm")),
+                ));
+                #[cfg(not(feature = $feature))]
+                let definition = None;
+                definition
+            }};
+        }
+        match self {
+            Self::Rust => definition!("rust", tree_sitter_rust::LANGUAGE, "rust"),
+            Self::Python => definition!("python", tree_sitter_python::LANGUAGE, "python"),
+            Self::TypeScript => definition!(
+                "typescript",
+                tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
+                "typescript"
+            ),
+            Self::Tsx => definition!(
+                "typescript",
+                tree_sitter_typescript::LANGUAGE_TSX,
+                "typescript"
+            ),
+            Self::JavaScript => {
+                definition!("javascript", tree_sitter_javascript::LANGUAGE, "javascript")
+            }
+            Self::Go => definition!("go", tree_sitter_go::LANGUAGE, "go"),
+            Self::C => definition!("c", tree_sitter_c::LANGUAGE, "c"),
+            Self::Cpp => definition!("cpp", tree_sitter_cpp::LANGUAGE, "cpp"),
+            Self::Java => definition!("java", tree_sitter_java::LANGUAGE, "java"),
+            Self::CSharp => definition!("csharp", tree_sitter_c_sharp::LANGUAGE, "csharp"),
+            Self::Ruby => definition!("ruby", tree_sitter_ruby::LANGUAGE, "ruby"),
+        }
+    }
+
+    /// Whether every comment directly above a symbol documents it. The other
+    /// languages have a syntax of their own for such comments.
+    pub fn plain_comments_document(self) -> bool {
+        matches!(
+            self,
+            Self::Python | Self::Go | Self::C | Self::Cpp | Self::Ruby
+        )
+    }
+}

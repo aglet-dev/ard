@@ -1,4 +1,4 @@
-//! Commands that continue a truncated read.
+//! Commands that continue truncated output.
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -12,13 +12,18 @@ pub enum Resume {
     Line { start: usize, end: Option<usize> },
     /// Inside one line.
     Column { line: usize, col: usize },
+    /// In an outline, after this many symbols.
+    Symbols { skip: usize },
 }
 
 impl Resume {
     /// The argument vector, starting with `ard`. Limits given as options are
     /// repeated; those from the environment still apply by themselves.
     pub fn args(&self, path: &Path, limits: &Overrides) -> Vec<OsString> {
-        let mut args: Vec<OsString> = vec!["ard".into(), "read".into(), operand(path)];
+        let mut args = match self {
+            Self::Line { .. } | Self::Column { .. } => read_args(path),
+            Self::Symbols { .. } => outline_args(path),
+        };
         let mut option = |name: &str, value: usize| {
             args.push(name.into());
             args.push(value.to_string().into());
@@ -36,6 +41,10 @@ impl Resume {
                 option("-s", line);
                 option("--col", col);
             }
+            Self::Symbols { skip } => {
+                option("--skip", skip);
+                max_line_len = limits.max_line_len;
+            }
         }
         if let Some(max_chars) = limits.max_chars {
             option("--max-chars", max_chars.get());
@@ -45,6 +54,27 @@ impl Resume {
         }
         args
     }
+}
+
+pub fn read_args(path: &Path) -> Vec<OsString> {
+    vec!["ard".into(), "read".into(), operand(path)]
+}
+
+pub fn outline_args(path: &Path) -> Vec<OsString> {
+    vec!["ard".into(), "outline".into(), operand(path)]
+}
+
+/// Selects one of several symbols with the same name.
+pub fn symbol_args(path: &Path, name: &str, line: usize) -> Vec<OsString> {
+    let line = line.to_string();
+    vec![
+        "ard".into(),
+        "symbol".into(),
+        operand(path),
+        name.into(),
+        "--line".into(),
+        line.into(),
+    ]
 }
 
 /// Keeps a path that starts with a dash from being read as an option.

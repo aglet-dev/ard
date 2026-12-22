@@ -3,10 +3,9 @@
 Agent Read: a command-line tool that lets AI agents read code within a fixed
 character budget.
 
-**Status: early release.** `ard read`, `ard search` and the shims work.
-`outline`, `symbol`, `batch`, `pack` and `mcp` are planned: they report that they
-are not implemented and exit with code 2. Release 0.1.0 does not have `search`
-yet.
+**Status: early release.** `ard read`, `outline`, `symbol`, `search` and the
+shims work. `batch`, `pack` and `mcp` are planned: they report that they are not
+implemented and exit with code 2. Release 0.1.0 has `read` and the shims only.
 
 ## Installing
 
@@ -91,6 +90,55 @@ file called `search` is read with `ard ./search`.
   header gives their number. In JSON it is `replacements`.
 - A file with a NUL byte in its first 4 KB is refused as binary.
 - Files are streamed, so memory use does not depend on their size.
+
+## Outlines and symbols
+
+`ard outline` lists what a source file defines, with first and last line:
+
+```console
+$ ard outline src/budget.rs --max-chars 400
+src/budget.rs | rust | symbols 1-4 of 30 | 322 lines | utf-8 | truncated
+    10-15 | struct ClippedLine | pub struct ClippedLine<'a>
+    17-25 | impl fmt::Display for ClippedLine | impl fmt::Display for ClippedLine<'_>
+    18-24 |   method ClippedLine::fmt | fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result
+    27-38 | function clip_line | pub fn clip_line(line: &str, max_chars: usize) -> ClippedLine<'_>
+next: ard outline src/budget.rs --skip 4 --max-chars 400
+```
+
+`ard symbol` prints one of them, whole, by its name:
+
+```console
+$ ard symbol src/budget.rs ClippedLine::fmt
+src/budget.rs | method ClippedLine::fmt | lines 18-24 of 18-24 | utf-8 | not truncated
+  18 |     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+  19 |         f.write_str(self.text)?;
+  20 |         if self.truncated_chars > 0 {
+  21 |             write!(f, "... [truncated {} chars]", self.truncated_chars)?;
+  22 |         }
+  23 |         Ok(())
+  24 |     }
+```
+
+- Languages: Rust, Python, TypeScript, TSX, JavaScript, JSX, Go, C, C++, Java, C#
+  and Ruby, recognized by the file extension. Any other file is an
+  `unsupported_language` error, and can be read with `ard read`.
+- A symbol starts with the decorators, attributes and doc comments directly
+  above it. In Go, C, C++, Python and Ruby, that is any comment directly above.
+- Fields, enum members, imports and local variables are not listed.
+- Names are qualified with `::` in every language. `symbol` takes any end of a
+  qualified name, with `::` or `.`: `fmt`, `ClippedLine::fmt` or
+  `ClippedLine.fmt`. `::fmt` is only the outermost one.
+- If several symbols have the name, they are listed and the exit code is 3.
+  `--line N` picks the innermost one that holds line N. If none has it, the exit
+  code is 1, and up to five similar names are given.
+- A type wins over its constructors and `impl` blocks, and a definition over its
+  declarations, whose lines are given below it.
+- A file with syntax errors is marked `partial`: what could be recognized is
+  listed. C code that hides syntax in macros often has this mark.
+- Files over 10 MB are refused.
+
+Each language is a Cargo feature, all on by default: `cargo build
+--no-default-features --features rust,python` makes a much smaller program.
 
 ## Searching
 

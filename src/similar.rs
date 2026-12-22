@@ -13,6 +13,44 @@ pub fn closest<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) ->
         .map(|(_, candidate)| candidate)
 }
 
+/// Up to `count` names close to `name`, the closest first: typos as in
+/// `closest`, then names that hold it or are part of it. Only what follows the
+/// last `::` is compared.
+pub fn closest_names<'a>(
+    name: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+    count: usize,
+) -> Vec<&'a str> {
+    /// Shorter ones are part of too many names.
+    const MIN_PART: usize = 3;
+    let last = |name: &'a str| name.rsplit("::").next().unwrap_or_default();
+    let wanted = name.to_lowercase();
+    let length = wanted.chars().count();
+    let mut ranked: Vec<(usize, usize, &str)> = Vec::new();
+    for (index, candidate) in candidates.into_iter().enumerate() {
+        let short = last(candidate).to_lowercase();
+        let chars = short.chars().count();
+        let limit = if chars <= 4 { 1 } else { 2 };
+        // Far apart in length means far apart, which spares the comparison.
+        let distance = (chars.abs_diff(length) <= limit)
+            .then(|| edit_distance(&wanted, &short))
+            .filter(|distance| *distance <= limit);
+        let is_part = |part: &str, whole: &str, chars| chars >= MIN_PART && whole.contains(part);
+        let rank = distance.or_else(|| {
+            (is_part(&wanted, &short, length) || is_part(&short, &wanted, chars))
+                .then(|| 3 + chars.abs_diff(length))
+        });
+        if let Some(rank) = rank
+            && !ranked.iter().any(|(_, _, known)| *known == candidate)
+        {
+            ranked.push((rank, index, candidate));
+        }
+    }
+    ranked.sort();
+    ranked.truncate(count);
+    ranked.into_iter().map(|(_, _, name)| name).collect()
+}
+
 /// Insertions, deletions, substitutions and swaps of neighbours, ignoring
 /// ASCII case.
 fn edit_distance(a: &str, b: &str) -> usize {

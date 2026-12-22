@@ -1,0 +1,108 @@
+11-12 type Metres
+15-17 type Outcome
+21-21 type Hour
+23-23 variable BUILD_TAG
+25-26 function hostLog
+27-27 function hostLog
+29-39 namespace HostClock
+  30-30 function HostClock::now
+  32-33 variable HostClock::resolution
+  35-38 interface HostClock::Zone
+    37-37 method HostClock::Zone::offsetAt
+41-41 variable DEFAULT_MARGIN
+42-42 variable PLAN_HORIZON
+45-45 variable GREETING
+48-48 variable MIN_DEPTH
+49-49 variable MAX_DEPTH
+51-51 variable planCounter
+53-58 variable TIDE_TABLE
+60-68 enum Cargo
+70-70 enum Priority
+72-73 interface Identified
+75-83 interface Ship
+85-105 interface Repository
+  94-95 method Repository::find
+  96-96 method Repository::find
+  99-99 method Repository::save
+  101-104 method Repository::removeWhere
+107-107 interface Closeable
+  107-107 method Closeable::close
+109-120 function registered
+122-122 variable registry
+124-148 function timed
+  133-137 function timed::report
+150-151 function format
+152-153 function format
+155-163 function format
+165-165 function ok
+167-171 function fail
+173-175 function clamp
+177-181 function hours
+183-195 class PlanError
+  184-184 const PlanError::CODE
+  186-192 method PlanError::constructor
+  194-194 method PlanError::code
+197-294 class Berth
+  201-202 const Berth::MAX_RAFT
+  204-209 const Berth::LABELS
+  216-222 method Berth::constructor
+  224-225 method Berth::accepts
+  227-230 method Berth::surcharge
+  232-234 method Berth::label
+  236-238 method Berth::isClosed
+  240-246 method Berth::isClosed
+  248-255 method Berth::fits
+  257-279 method Berth::firstGap
+    264-267 function Berth::firstGap::overlaps
+  281-293 method Berth::reserve
+296-302 interface Slot
+304-321 class Quay
+  307-309 method Quay::accepts
+  311-314 method Quay::surcharge
+  316-320 method Quay::addCrane
+323-333 class Jetty
+  329-329 const Jetty::SAFETY_ZONE
+  331-331 method Jetty::accepts
+  332-332 method Jetty::surcharge
+336-344 class FerryRamp
+  337-339 method FerryRamp::accepts
+  341-343 method FerryRamp::surcharge
+346-388 class MemoryRepository
+  352-354 method MemoryRepository::size
+  356-364 method MemoryRepository::find
+  366-368 method MemoryRepository::save
+  370-379 method MemoryRepository::removeWhere
+  381-383 method MemoryRepository::close
+  385-387 method MemoryRepository::all
+390-419 namespace Strategy
+  392-392 type Strategy::Compare
+  394-394 function Strategy::byArrival
+  396-399 function Strategy::byLength
+  401-401 variable Strategy::weights
+  403-416 namespace Strategy::Weighted
+    404-407 interface Strategy::Weighted::Options
+      406-406 method Strategy::Weighted::Options::tune
+    409-415 function Strategy::Weighted::create
+      410-413 function Strategy::Weighted::create::score
+  418-418 enum Strategy::Name
+421-425 interface PlanReport
+427-501 class Planner
+  435-438 method Planner::constructor
+  440-443 method Planner::add
+  445-452 method Planner::announce
+  456-500 method Planner::run
+    461-464 interface Planner::run::Candidate
+    466-484 function Planner::run::choose
+503-524 variable renderers
+  507-513 method renderers::text
+  515-515 method renderers::json
+  518-523 method renderers::csv
+    519-519 function renderers::csv::quote
+526-526 variable summaries
+527-543 function summarize
+545-568 function parseShips
+  549-559 function parseShips::toShip
+570-575 variable demoPlanner
+583-585 function explain
+589-601 function default
+  599-599 function default::heading
