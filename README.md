@@ -57,6 +57,16 @@ the checksum first, then remove the mark with
 `xattr -d com.apple.quarantine ~/.local/bin/ard`. Windows may show a SmartScreen
 warning for the same reason.
 
+## Use by agents
+
+`ard --help` tells an agent what it needs to start: which command to use when, how
+to go on after output that was cut short, and what the exit codes mean. One line
+in the instructions of the agent, such as `AGENTS.md`, is enough:
+
+```text
+Read and search code with `ard`. Run `ard --help` once to learn how.
+```
+
 ## Reading
 
 ```console

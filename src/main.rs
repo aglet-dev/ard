@@ -44,7 +44,20 @@ const PLANNED: [&str; 3] = ["batch", "pack", "mcp"];
 #[command(
     version,
     arg_required_else_help = true,
-    after_help = "'ard <FILE>' is short for 'ard read <FILE>'. A command name wins over a file of\n\
+    after_help = "\
+        Which command to use:\n  \
+          ard search PATTERN [PATH]  find where something is; 'foo|bar' finds either word\n  \
+          ard outline FILE           see what a source file defines, with line numbers\n  \
+          ard symbol FILE NAME       get one function or type whole, by its name\n  \
+          ard read FILE -s 40 -e 80  read other lines, or files that are not source code\n\n\
+        In a long source file, take the outline first, then only the symbols you need,\n\
+        instead of reading all of it.\n\n\
+        Output that was cut short ends with 'next:' and the command that prints more. If\n\
+        you need more, run that command as it stands instead of raising the limits. With\n\
+        --json, 'next' is an argument array.\n\n\
+        Exit codes: 0 success, even if cut short; 1 nothing found; 2 error; 3 several\n\
+        symbols have the name: take a longer name from the list, or add '--line N'.\n\n\
+        'ard <FILE>' is short for 'ard read <FILE>'. A command name wins over a file of\n\
         that name; read such a file with 'ard ./<FILE>'."
 )]
 struct Cli {
