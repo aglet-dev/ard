@@ -2,24 +2,33 @@
 
 mod common;
 
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::{ard, directory};
 
-/// 95th percentile of 100 runs of the whole process, with the file in cache.
-fn p95(dir: &std::path::Path, args: &[&str]) -> Duration {
-    let mut times: Vec<Duration> = (0..100)
-        .map(|_| {
-            let mut command = ard(args);
-            command.current_dir(dir).stdout(Stdio::null());
-            let start = Instant::now();
-            assert!(command.status().unwrap().success());
-            start.elapsed()
-        })
-        .collect();
+/// Sorted times of 100 runs of the whole process, with its files in cache.
+fn times(mut command: impl FnMut() -> Command) -> Vec<Duration> {
+    let run = |_| {
+        let mut command = command();
+        command.stdout(Stdio::null());
+        let start = Instant::now();
+        assert!(command.status().unwrap().success());
+        start.elapsed()
+    };
+    let mut times: Vec<Duration> = (0..100).map(run).collect();
     times.sort();
-    times[94]
+    times
+}
+
+/// 95th percentile.
+fn p95(dir: &std::path::Path, args: &[&str]) -> Duration {
+    let command = || {
+        let mut command = ard(args);
+        command.current_dir(dir);
+        command
+    };
+    times(command)[94]
 }
 
 #[test]
@@ -32,4 +41,46 @@ fn reading_200_lines_of_a_1_mb_file_takes_less_than_15_ms() {
     let read = p95(&dir, &["f.rs", "-n", "200"]);
     println!("p95 of 100 runs: read {read:.2?}, startup alone {startup:.2?}");
     assert!(read < Duration::from_millis(15), "{read:?}");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "measures time"]
+fn handing_a_call_over_adds_less_than_5_ms() {
+    let dir = directory("performance_shim");
+    let shims = dir.join("shims");
+    assert!(
+        ard(&["shims"])
+            .arg(&shims)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    std::fs::write(dir.join("t"), "text\n").unwrap();
+    let system = std::env::var_os("PATH").unwrap();
+    let cat = std::env::split_paths(&system).map(|dir| dir.join("cat"));
+    let cat = cat.into_iter().find(|path| path.is_file()).unwrap();
+    let with = [shims.clone()].into_iter();
+    let with = std::env::join_paths(with.chain(std::env::split_paths(&system))).unwrap();
+    // As inside a pipeline: an entry point is recorded, but it is another one.
+    let run = |program: &std::path::Path| {
+        let mut command = Command::new(program);
+        common::isolate(&mut command);
+        command.arg("t").current_dir(&dir).env("PATH", &with);
+        command.env("ARD_STDOUT_ID", format!("1:2:{}", std::process::id()));
+        command.env("ARD_SHIM_DIR", &shims);
+        command
+    };
+    let direct = times(|| run(&cat));
+    let handed_over = times(|| run(&shims.join("cat")));
+    let added = |index: usize| handed_over[index].saturating_sub(direct[index]);
+    println!(
+        "added by the shim: median {:.2?}, p95 {:.2?} (cat alone: {:.2?}, {:.2?})",
+        added(49),
+        added(94),
+        direct[49],
+        direct[94]
+    );
+    assert!(added(94) < Duration::from_millis(5));
 }

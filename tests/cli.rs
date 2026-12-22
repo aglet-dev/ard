@@ -80,16 +80,15 @@ fn usage_errors_are_json_on_stdout_with_json() {
 
 #[test]
 fn json_after_a_double_dash_belongs_to_the_command() {
-    let output = ard(&["exec", "--", "tool", "--json"]).output().unwrap();
+    let output = ard(&["exec", "--shims", "missing", "--", "tool", "--json"]).output();
+    let output = output.unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(text(&output.stdout), "");
 }
 
 #[test]
 fn planned_commands_fail_and_say_so() {
-    for name in [
-        "outline", "symbol", "search", "batch", "pack", "mcp", "shims", "exec", "env",
-    ] {
+    for name in ["outline", "symbol", "search", "batch", "pack", "mcp"] {
         let json = json_error(&ard(&[name, "a.rs", "--json"]).output().unwrap(), "usage");
         assert_eq!(json["command"], name);
         let message = json["error"]["message"].as_str().unwrap();

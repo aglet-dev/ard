@@ -24,6 +24,8 @@ const MAX_HEADER_PATH: usize = 120;
 pub enum Selection {
     /// `end` is included; `None` means the end of the file.
     Lines { start: usize, end: Option<usize> },
+    /// The last `count` lines, or all of a shorter file.
+    Last { count: usize },
     /// One line from a column on, not subject to the line limit.
     Column { line: usize, col: usize },
 }
@@ -81,15 +83,33 @@ pub fn read(path: &Path, selection: Selection, config: &Config) -> Result<Readin
             format!("'{}' is a binary file", path.display()),
         ));
     };
-    let mut scanner = Scanner::new(selection, config);
-    let mut decoded = encoding::decode(&mut file, encoding, |text| scanner.push(text));
-    if let Ok(None) = decoded {
-        encoding = encoding::identify(&mut file).map_err(failed)?;
-        scanner = Scanner::new(selection, config);
-        decoded = encoding::decode(&mut file, encoding, |text| scanner.push(text));
-    }
-    let replacements = decoded.map_err(failed)?.unwrap_or_default();
-    let total_lines = scanner.finish();
+    let mut scan = |selection| {
+        let mut scanner = Scanner::new(selection, config);
+        let mut decoded = encoding::decode(&mut file, encoding, |text| scanner.push(text));
+        if let Ok(None) = decoded {
+            encoding = encoding::identify(&mut file)?;
+            scanner = Scanner::new(selection, config);
+            decoded = encoding::decode(&mut file, encoding, |text| scanner.push(text));
+        }
+        let replacements = decoded?.unwrap_or_default();
+        let total_lines = scanner.finish();
+        Ok((scanner, replacements, total_lines))
+    };
+    let selection = match selection {
+        Selection::Last { count } => {
+            let nothing = Selection::Lines {
+                start: usize::MAX,
+                end: None,
+            };
+            let (_, _, total_lines) = scan(nothing).map_err(failed)?;
+            Selection::Lines {
+                start: total_lines.saturating_sub(count) + 1,
+                end: None,
+            }
+        }
+        known => known,
+    };
+    let (scanner, replacements, total_lines) = scan(selection).map_err(failed)?;
 
     let (start, col) = (scanner.start, scanner.col);
     // Line 1 of an empty file is where reading it starts, not past its end.
@@ -301,6 +321,7 @@ impl Scanner {
             Selection::Column { line, col } => {
                 (Budget::without_line_limit(config), line, line, None, col)
             }
+            Selection::Last { .. } => unreachable!("read() turns it into Lines"),
         };
         Self {
             head_room: budget.head_chars(),

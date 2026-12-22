@@ -20,6 +20,13 @@ pub fn isolate(command: &mut Command) {
         "ARD_MAX_LINE_LEN",
         "ARD_MAX_MATCHES",
         "ARD_PASSTHROUGH",
+        "ARD_BIN",
+        "ARD_SHIM_DIR",
+        "ARD_STDOUT_ID",
+        "ARD_NEXT_BASH_ENV",
+        "ARD_FALLBACK",
+        "BASH_ENV",
+        "GREP_OPTIONS",
     ] {
         command.env_remove(name);
     }
