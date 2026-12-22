@@ -4,7 +4,7 @@ use std::num::NonZeroUsize;
 
 use ard::config::{self, Config, OnInvalid, Overrides};
 use ard::model::{Envelope, Error, ErrorCode, ExitCode};
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 
 /// Commands of the 1.0 interface that this build does not implement yet.
 /// Each one moves to a variant of `Command` when it is written.
@@ -35,7 +35,7 @@ struct Cli {
 #[derive(clap::Subcommand)]
 enum Command {
     #[command(external_subcommand)]
-    Unknown(Vec<OsString>),
+    Planned(Vec<OsString>),
 }
 
 struct Failure {
@@ -44,7 +44,7 @@ struct Failure {
 }
 
 fn main() -> std::process::ExitCode {
-    let args: Vec<OsString> = std::env::args_os().collect();
+    let args = expand_shorthand(std::env::args_os().collect());
     let json = wants_json(&args);
     let cli = match Cli::try_parse_from(&args) {
         Ok(cli) => cli,
@@ -58,9 +58,8 @@ fn main() -> std::process::ExitCode {
 }
 
 fn run(cli: &Cli) -> Result<String, Failure> {
-    let Command::Unknown(args) = &cli.command;
-    let name = args[0].to_string_lossy();
-    let command = PLANNED.into_iter().find(|planned| *planned == name);
+    let Command::Planned(args) = &cli.command;
+    let command = PLANNED.into_iter().find(|name| args[0] == *name);
 
     let overrides = Overrides {
         max_chars: cli.max_chars,
@@ -70,14 +69,41 @@ fn run(cli: &Cli) -> Result<String, Failure> {
     Config::resolve(&overrides, OnInvalid::Reject, |name| std::env::var_os(name))
         .map_err(|error| Failure { command, error })?;
 
-    let message = match command {
-        Some(name) => format!("'{name}' is not implemented in this build"),
-        None => format!("unrecognized command '{name}'"),
-    };
     Err(Failure {
         command,
-        error: Error::new(ErrorCode::Usage, message),
+        error: Error::new(
+            ErrorCode::Usage,
+            format!("'{}' is not implemented in this build", args[0].display()),
+        ),
     })
+}
+
+/// Turns `ard <file> ...` into `ard read <file> ...`, so that both are parsed
+/// the same way. A command name always wins over a file of that name.
+///
+/// This runs before clap because clap rejects a non-UTF-8 name in the command
+/// position, and file names may be exactly that.
+fn expand_shorthand(mut args: Vec<OsString>) -> Vec<OsString> {
+    let cli = Cli::command();
+    let takes_value = |arg: &OsStr| {
+        let name = arg.to_str().and_then(|arg| arg.strip_prefix("--"));
+        name.is_some_and(|name| {
+            cli.get_arguments()
+                .any(|option| option.get_long() == Some(name) && option.get_action().takes_values())
+        })
+    };
+    let mut index = 1;
+    while let Some(arg) = args.get(index) {
+        let is_option = arg.as_encoded_bytes().starts_with(b"-") && arg != "-" && arg != "--";
+        if !is_option {
+            if !PLANNED.iter().any(|name| arg == name) {
+                args.insert(index, "read".into());
+            }
+            break;
+        }
+        index += if takes_value(arg) { 2 } else { 1 };
+    }
+    args
 }
 
 /// Whether `--json` was given, read from the raw arguments: usage errors must

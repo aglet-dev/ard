@@ -48,7 +48,7 @@ fn help_and_version_succeed_on_stdout() {
 
 #[test]
 fn usage_errors_go_to_stderr_without_json() {
-    let cases: [&[&str]; 4] = [&[], &["--bogus"], &["reed"], &["--max-chars", "0", "read"]];
+    let cases: [&[&str]; 4] = [&[], &["--bogus"], &["a.rs"], &["--max-chars", "0", "read"]];
     for args in cases {
         let output = ard(args).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}");
@@ -59,10 +59,9 @@ fn usage_errors_go_to_stderr_without_json() {
 
 #[test]
 fn usage_errors_are_json_on_stdout_with_json() {
-    let cases: [(&[&str], &str); 5] = [
+    let cases: [(&[&str], &str); 4] = [
         (&["--json"], "subcommand"),
         (&["--json", "--bogus"], "--bogus"),
-        (&["--json", "reed"], "reed"),
         (&["--max-chars", "0", "--json", "read"], "at least 1"),
         (
             &["--max-line-len", "x", "read", "a.rs", "--json"],
@@ -98,6 +97,29 @@ fn planned_commands_fail_and_say_so() {
 }
 
 #[test]
+fn a_file_without_a_command_means_read() {
+    let cases: [(&[&str], &str); 8] = [
+        (&["a.rs", "-s", "10", "-e", "20", "--json"], "read"),
+        (&["--max-chars", "50", "--json", "a.rs"], "read"),
+        (&["--json", "dir/漢 字.rs"], "read"),
+        // A command name wins; `./` reaches the file.
+        (&["--json", "search"], "search"),
+        (&["--json", "./search"], "read"),
+        // The value of an option is not the first positional.
+        (&["--json", "--max-chars", "50", "search"], "search"),
+        (&["--json", "--max-chars=50", "--", "-dash.rs"], "read"),
+        (&["--json", "-"], "read"),
+    ];
+    for (args, command) in cases {
+        let json = usage_error(&ard(args).output().unwrap());
+        assert_eq!(json["command"], command, "{args:?}");
+    }
+    let short = ard(&["a.rs", "-s", "10"]).output().unwrap();
+    let full = ard(&["read", "a.rs", "-s", "10"]).output().unwrap();
+    assert_eq!(short, full);
+}
+
+#[test]
 fn invalid_variable_is_a_usage_error_unless_an_option_replaces_it() {
     let mut command = ard(&["--json", "read", "a.rs"]);
     let json = usage_error(&command.env("ARD_MAX_CHARS", "12k").output().unwrap());
@@ -116,7 +138,8 @@ fn arguments_that_are_not_utf8_do_not_crash() {
     use std::os::unix::ffi::OsStrExt;
     let mut command = ard(&["--json"]);
     command.arg(std::ffi::OsStr::from_bytes(b"re\xffd"));
-    usage_error(&command.output().unwrap());
+    let json = usage_error(&command.output().unwrap());
+    assert_eq!(json["command"], "read");
 }
 
 #[test]

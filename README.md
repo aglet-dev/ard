@@ -7,6 +7,9 @@ character budget.
 variables, output budget, JSON envelope, exit codes). No command is implemented
 yet; each one reports that and exits with code 2.
 
+`ard <file>` is short for `ard read <file>`. A command name always wins, so a
+file called `search` is read with `ard ./search`.
+
 ## Exit codes
 
 | Code | Meaning |
