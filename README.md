@@ -212,5 +212,5 @@ default. Values must be whole numbers of at least 1.
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
-cargo test --release --locked --test performance -- --ignored --nocapture
+cargo test --release --locked --test performance -- --ignored --nocapture --test-threads=1
 ```

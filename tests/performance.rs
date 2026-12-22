@@ -1,4 +1,5 @@
-//! Timing, run on its own: `cargo test --release --test performance -- --ignored --nocapture`
+//! Timing, run on its own and one test at a time:
+//! `cargo test --release --test performance -- --ignored --nocapture --test-threads=1`
 
 mod common;
 
