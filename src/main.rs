@@ -130,7 +130,9 @@ enum Command {
         Use -F to search for plain text, and '--' before a pattern that starts with '-'.\n\n\
         Results are in path order and always the same. Files that .gitignore or .ignore\n\
         exclude, hidden files, binary files and symbolic links are left out. Output that\n\
-        does not fit the limits ends with the command that continues it.")]
+        does not fit the limits ends with the command that continues it. The first line\n\
+        gives the total, as in 'matches 1-20 of 137 in 5 of 23 files': if far more is left\n\
+        than you want to read, search for something narrower or in a subdirectory.")]
     Search(SearchArgs),
 
     /// Create stand-ins for sed, cat, head, tail and grep

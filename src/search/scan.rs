@@ -25,8 +25,8 @@ pub struct Needle {
     line_by_line: bool,
     /// Lines kept on each side of a match.
     context: usize,
-    /// Matches after which a file is left.
-    max_matches: usize,
+    /// Matches in a file after which the others are only counted.
+    max_kept: usize,
     /// Characters that can be shown of a line at most.
     max_chars: usize,
 }
@@ -73,10 +73,12 @@ impl Hit {
 #[derive(Debug)]
 pub enum Scanned {
     Binary,
-    /// The lines in order, each once, even where contexts overlap.
     Text {
         encoding: TextEncoding,
+        /// The lines in order, each once, even where contexts overlap.
         lines: Vec<Line>,
+        /// Matching lines in the file, which may be more than were kept.
+        matches: usize,
     },
 }
 
@@ -87,7 +89,7 @@ impl Needle {
         regex: Regex,
         pattern: &str,
         context: usize,
-        max_matches: usize,
+        max_kept: usize,
         max_chars: usize,
     ) -> Self {
         // \A, \z and a group that turns multi-line mode off. A false alarm
@@ -100,24 +102,25 @@ impl Needle {
             regex,
             line_by_line: flags_off || pattern.contains(r"\A") || pattern.contains(r"\z"),
             context,
-            max_matches,
+            max_kept,
             max_chars,
         }
     }
 
-    /// Matches after which a file is left.
-    pub fn max_matches(&self) -> usize {
-        self.max_matches
+    pub fn max_kept(&self) -> usize {
+        self.max_kept
     }
 
-    /// Searches one file. `buffer` is reused between files. A search that
-    /// `is_cancelled` ends early returns what it has.
-    pub fn scan(
-        &self,
-        path: &Path,
-        buffer: &mut Vec<u8>,
-        is_cancelled: impl Fn() -> bool,
-    ) -> io::Result<Scanned> {
+    /// The same search, but it only counts.
+    pub fn counting(&self) -> Self {
+        Self {
+            max_kept: 0,
+            ..self.clone()
+        }
+    }
+
+    /// Searches one file. `buffer` is reused between files.
+    pub fn scan(&self, path: &Path, buffer: &mut Vec<u8>) -> io::Result<Scanned> {
         let mut file = File::open(path)?;
         buffer.clear();
         let limit = WHOLE_FILE_BYTES as u64 + 1;
@@ -131,42 +134,32 @@ impl Needle {
         {
             let mut scanner = Scanner::new(self);
             let mut rest = text.strip_prefix('\u{FEFF}').unwrap_or(text);
-            while !rest.is_empty() && !scanner.is_full() {
+            while !rest.is_empty() {
                 let (block, after) = rest.split_at(first_block(rest));
                 scanner.block(block);
                 rest = after;
             }
-            let lines = scanner.lines;
-            return Ok(Scanned::Text { encoding, lines });
+            return Ok(scanner.finish(encoding));
         }
-        self.scan_stream(&mut file, encoding, is_cancelled)
+        self.scan_stream(&mut file, encoding)
     }
 
-    fn scan_stream(
-        &self,
-        file: &mut File,
-        encoding: TextEncoding,
-        is_cancelled: impl Fn() -> bool,
-    ) -> io::Result<Scanned> {
-        if let Some(lines) = self.scan_as(file, encoding, &is_cancelled)? {
-            return Ok(Scanned::Text { encoding, lines });
+    fn scan_stream(&self, file: &mut File, encoding: TextEncoding) -> io::Result<Scanned> {
+        if let Some(scanner) = self.scan_as(file, encoding)? {
+            return Ok(scanner.finish(encoding));
         }
         let encoding = encoding::identify(file)?;
-        let lines = self.scan_as(file, encoding, &is_cancelled)?;
-        let lines = lines.unwrap_or_default();
-        Ok(Scanned::Text { encoding, lines })
+        let scanner = self.scan_as(file, encoding)?;
+        Ok(scanner
+            .unwrap_or_else(|| Scanner::new(self))
+            .finish(encoding))
     }
 
     /// Returns `None` if the text is not in this encoding.
-    fn scan_as(
-        &self,
-        file: &mut File,
-        encoding: TextEncoding,
-        is_cancelled: impl Fn() -> bool,
-    ) -> io::Result<Option<Vec<Line>>> {
+    fn scan_as(&self, file: &mut File, encoding: TextEncoding) -> io::Result<Option<Scanner<'_>>> {
         let mut scanner = Scanner::new(self);
         let mut pending = String::new();
-        let decoded = encoding::decode_while(file, encoding, |piece| {
+        let decoded = encoding::decode(file, encoding, |piece| {
             pending += piece;
             // Looking only at the new piece keeps a huge line cheap.
             let is_block = pending.len() >= BLOCK_BYTES && piece.contains('\n');
@@ -174,10 +167,9 @@ impl Needle {
                 scanner.block(&pending[..=end]);
                 pending.drain(..=end);
             }
-            !scanner.is_full() && !is_cancelled()
         })?;
         scanner.block(&pending);
-        Ok(decoded.map(|_| scanner.lines))
+        Ok(decoded.map(|_| scanner))
     }
 }
 
@@ -214,8 +206,17 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    fn is_full(&self) -> bool {
-        self.matches >= self.needle.max_matches
+    fn finish(self, encoding: TextEncoding) -> Scanned {
+        Scanned::Text {
+            encoding,
+            lines: self.lines,
+            matches: self.matches,
+        }
+    }
+
+    /// Nothing more is kept, so lines need no numbers any more.
+    fn only_counts(&self) -> bool {
+        self.matches >= self.needle.max_kept
     }
 
     fn block(&mut self, text: &str) {
@@ -230,25 +231,26 @@ impl<'a> Scanner<'a> {
     fn search(&mut self, text: &str) {
         let mut line_by_line = self.needle.line_by_line;
         let mut at = 0;
-        while !self.is_full() {
+        while at < text.len() {
             let Some((line, found)) = self.next_match(text, at, &mut line_by_line) else {
-                self.pass_over(&text[at..]);
+                if !self.only_counts() {
+                    self.pass_over(&text[at..]);
+                }
                 return;
             };
-            self.pass_over(&text[at..line.start]);
-            let content = &text[line.clone()];
-            let hit = Hit {
-                start: content[..found.start].chars().count(),
-                length: content[found].chars().count(),
-            };
-            self.lines.extend(self.before.drain(..));
-            self.keep(content, Some(hit));
-            self.matches += 1;
-            self.after = self.needle.context;
-            at = line.end + 1;
-            if at >= text.len() {
-                return;
+            if !self.only_counts() {
+                self.pass_over(&text[at..line.start]);
+                let content = &text[line.clone()];
+                let hit = Hit {
+                    start: content[..found.start].chars().count(),
+                    length: content[found].chars().count(),
+                };
+                self.lines.extend(self.before.drain(..));
+                self.keep(content, Some(hit));
+                self.after = self.needle.context;
             }
+            self.matches += 1;
+            at = line.end + 1;
         }
     }
 
@@ -424,7 +426,12 @@ mod tests {
                 let needle = needle(pattern, context);
                 for text in texts {
                     let wanted = expected(&needle, text);
+                    let counting = needle.counting();
                     let found = |blocks: &[&str]| -> Vec<_> {
+                        let mut counter = Scanner::new(&counting);
+                        blocks.iter().for_each(|block| counter.block(block));
+                        let count = wanted.iter().filter(|(_, is_match)| *is_match).count();
+                        assert_eq!(counter.matches, count, "{pattern:?} {blocks:?}");
                         let lines = scan(&needle, blocks).into_iter();
                         lines.map(|line| (line.n, line.hit.is_some())).collect()
                     };
@@ -476,11 +483,16 @@ mod tests {
     }
 
     #[test]
-    fn it_stops_at_the_requested_number_of_matches() {
+    fn matches_above_the_limit_are_only_counted() {
         let mut needle = needle("a", 1);
-        needle.max_matches = 2;
-        let lines = scan(&needle, &["a\nb\na\nb\na\n", "a\n"]);
-        let numbers: Vec<usize> = lines.iter().map(|line| line.n).collect();
-        assert_eq!(numbers, [1, 2, 3]);
+        for (max_kept, kept) in [(2, &[1, 2, 3][..]), (0, &[])] {
+            needle.max_kept = max_kept;
+            let mut scanner = Scanner::new(&needle);
+            scanner.block("a\nb\na\nb\na\n");
+            scanner.block("a\nb\na");
+            let numbers: Vec<usize> = scanner.lines.iter().map(|line| line.n).collect();
+            assert_eq!(numbers, kept);
+            assert_eq!(scanner.matches, 5);
+        }
     }
 }

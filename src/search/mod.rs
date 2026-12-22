@@ -2,10 +2,12 @@
 //!
 //! One thread lists the files in path order, several search them, and the
 //! results are taken in that same order. So the output does not depend on
-//! timing, and the search ends soon after the last match that is shown: files
-//! that sort far behind it are neither read nor listed. The price is that
-//! listing uses one thread only, which takes a fraction of the time that
-//! reading does.
+//! timing. The price is that listing uses one thread only, which takes a
+//! fraction of the time that reading does.
+//!
+//! All files are searched even if only the first matches are shown, because the
+//! total tells whether to go on or to search for something narrower. Behind the
+//! last match that is shown, matches are only counted.
 
 mod grep_syntax;
 mod page;
@@ -58,8 +60,15 @@ pub struct Query {
 
 /// Fails with `NotFound` if there is no match.
 pub fn search(query: &Query, config: &Config) -> Result<SearchResult, Error> {
-    let regex = compile(query)?;
-    let root = query.path.as_deref().unwrap_or(Path::new("."));
+    let page = run(query, compile(query)?, config)?;
+    if page.has_matches() {
+        return Ok(page.finish());
+    }
+    Err(nothing_to_show(query, config, &page))
+}
+
+fn run(query: &Query, regex: Regex, config: &Config) -> Result<Page, Error> {
+    let root = query.root();
     let kind = fs::metadata(root).map_err(|error| cannot_read(root, &error))?;
     if !kind.is_dir() && !kind.is_file() {
         let error = io::Error::other("it is neither a regular file nor a directory");
@@ -67,7 +76,7 @@ pub fn search(query: &Query, config: &Config) -> Result<SearchResult, Error> {
     }
 
     let mut page = Page::new(query, config);
-    // One match more than is shown tells whether there are any.
+    // Context of the last match that is shown ends where the next one begins.
     let shown = query.skip.saturating_add(config.max_matches.get());
     let needle = Needle::new(
         regex,
@@ -77,7 +86,7 @@ pub fn search(query: &Query, config: &Config) -> Result<SearchResult, Error> {
         Budget::new(config).head_chars(),
     );
     if kind.is_file() {
-        match needle.scan(root, &mut Vec::new(), || false) {
+        match needle.scan(root, &mut Vec::new()) {
             Err(error) => return Err(cannot_read(root, &error)),
             Ok(Scanned::Binary) => {
                 return Err(Error::new(
@@ -85,31 +94,31 @@ pub fn search(query: &Query, config: &Config) -> Result<SearchResult, Error> {
                     format!("'{}' is a binary file", root.display()),
                 ));
             }
-            Ok(Scanned::Text { encoding, lines }) => {
-                page.take(root, &encoding, lines);
-            }
+            Ok(Scanned::Text {
+                encoding,
+                lines,
+                matches,
+            }) => page.take(root, &encoding, lines, matches),
         }
     } else {
         search_tree(query, root, &needle, &mut page);
     }
-    if page.has_matches() {
-        return Ok(page.finish());
-    }
-    Err(nothing_to_show(query, root, &page))
+    Ok(page)
 }
 
-fn compile(query: &Query) -> Result<Regex, Error> {
+fn build(query: &Query) -> Result<Regex, regex::Error> {
     let pattern = if query.fixed {
         regex::escape(&query.pattern)
     } else {
         query.pattern.clone()
     };
-    let build = |pattern: &str| {
-        let mut builder = RegexBuilder::new(pattern);
-        builder.multi_line(true).case_insensitive(query.ignore_case);
-        builder.build()
-    };
-    build(&pattern).map_err(|error| {
+    let mut builder = RegexBuilder::new(&pattern);
+    builder.multi_line(true).case_insensitive(query.ignore_case);
+    builder.build()
+}
+
+fn compile(query: &Query) -> Result<Regex, Error> {
+    build(query).map_err(|error| {
         let text = error.to_string();
         // The library draws the pattern with a mark under the error. The last
         // line says what is wrong.
@@ -120,20 +129,68 @@ fn compile(query: &Query) -> Result<Regex, Error> {
              unlike in grep, ( ) {{ }} | + ? are operators here unless escaped; -F searches for plain text",
             on_one_line(&query.pattern)
         );
-        let translated = grep_syntax::from_grep(&query.pattern);
-        if translated != query.pattern && build(&translated).is_ok() {
-            push_command(&mut message, "what grep would search for", &Query {
-                pattern: translated,
-                ..query.clone()
-            });
+        if let Some((translated, _)) = grep_readings(query).into_iter().next() {
+            push_command(&mut message, "probably meant", &translated);
         }
         Error::new(ErrorCode::Usage, message)
     })
 }
 
+/// Searches for what the pattern may have meant for grep, likely ones first.
+fn grep_readings(query: &Query) -> Vec<(Query, Regex)> {
+    let readings = grep_syntax::readings(&query.pattern).into_iter();
+    let valid = readings.filter_map(|pattern| {
+        let query = Query {
+            pattern,
+            skip: 0,
+            ..query.clone()
+        };
+        let regex = build(&query).ok()?;
+        // A `|` with nothing on one side, as in `^\| name \|`, finds every line.
+        // So it was meant as a character.
+        let finds_all = regex.is_match("") && regex.is_match("\u{1}");
+        (!finds_all).then_some((query, regex))
+    });
+    valid.collect()
+}
+
+/// For a pattern without a match: says that it looks written for grep, and
+/// which command finds what was probably meant. That is tried first, since the
+/// pattern can be read in more than one way.
+fn push_grep_hint(message: &mut String, query: &Query, config: &Config) {
+    if query.fixed || !grep_syntax::looks_like_grep(&query.pattern) {
+        return;
+    }
+    let readings = grep_readings(query);
+    let Some((likely, _)) = readings.first() else {
+        return;
+    };
+    let explanation = if grep_syntax::has_escaped_or(&query.pattern) {
+        r"\| is a literal | here, and a plain | means 'or'"
+    } else {
+        r"\+ \? \{ \} are literal characters here, unlike in grep"
+    };
+    let likely = on_one_line(&likely.pattern);
+    let found = readings.iter().find_map(|(query, regex)| {
+        let page = run(query, regex.clone(), config).ok()?;
+        (page.total_matches() > 0).then(|| (query, page.total_matches()))
+    });
+    match found {
+        Some((query, matches)) => {
+            let count = plural(matches, "matching line");
+            push_command(
+                message,
+                &format!("{explanation}; this finds {count}"),
+                query,
+            );
+        }
+        None => *message += &format!("\n{explanation}; '{likely}' has no match either"),
+    }
+}
+
 /// Explains why there is nothing to show, and what might help.
-fn nothing_to_show(query: &Query, root: &Path, page: &Page) -> Error {
-    let matches = page.matches_seen();
+fn nothing_to_show(query: &Query, config: &Config, page: &Page) -> Error {
+    let matches = page.total_matches();
     if matches > 0 {
         let count = plural(matches, "matching line");
         let message = format!("cannot skip {}: there are only {count}", query.skip);
@@ -146,16 +203,7 @@ fn nothing_to_show(query: &Query, root: &Path, page: &Page) -> Error {
         code = ErrorCode::Io;
         message = format!("{message}, but {unreadable}");
     }
-    if !query.fixed && grep_syntax::looks_like_grep(&query.pattern) {
-        let translated = Query {
-            pattern: grep_syntax::from_grep(&query.pattern),
-            ..query.clone()
-        };
-        if compile(&translated).is_ok() {
-            let label = r"\| \+ \? \{ \} are literal characters here; what grep would search for";
-            push_command(&mut message, label, &translated);
-        }
-    }
+    push_grep_hint(&mut message, query, config);
     let has_break = query.pattern.contains('\n');
     if has_break || (!query.fixed && query.pattern.replace(r"\\", "").contains(r"\n")) {
         message +=
@@ -165,7 +213,7 @@ fn nothing_to_show(query: &Query, root: &Path, page: &Page) -> Error {
         message += "\nGit Bash turns a leading / of an argument into a Windows path; \
                     start the pattern with [/] instead";
     }
-    if !query.no_ignore && ignore_rules_skip_files(query, root, page.files_listed()) {
+    if !query.no_ignore && ignore_rules_skip_files(query, page.files_listed()) {
         let label = "ignore rules left out some files; to search them too";
         push_command(
             &mut message,
@@ -221,7 +269,8 @@ fn as_file(entry: Result<ignore::DirEntry, ignore::Error>) -> Option<Result<Path
     }
 }
 
-fn ignore_rules_skip_files(query: &Query, root: &Path, listed: usize) -> bool {
+fn ignore_rules_skip_files(query: &Query, listed: usize) -> bool {
+    let root = query.root();
     if root.is_file() {
         return false;
     }
@@ -238,11 +287,17 @@ fn ignore_rules_skip_files(query: &Query, root: &Path, listed: usize) -> bool {
 
 /// What became of one file, or of a directory that could not be listed.
 enum Outcome {
-    Matches(PathBuf, crate::encoding::TextEncoding, Vec<scan::Line>),
+    Matches {
+        path: PathBuf,
+        encoding: crate::encoding::TextEncoding,
+        lines: Vec<scan::Line>,
+        count: usize,
+    },
     Unreadable(String),
 }
 
-/// Batches with a higher number than `last` cannot matter any more.
+/// Matches in batches with a higher number than this are not shown, only
+/// counted.
 struct Cutoff(AtomicUsize);
 
 impl Cutoff {
@@ -250,7 +305,7 @@ impl Cutoff {
         self.0.fetch_min(last, Ordering::Relaxed);
     }
 
-    fn excludes(&self, batch: usize) -> bool {
+    fn is_before(&self, batch: usize) -> bool {
         batch > self.0.load(Ordering::Relaxed)
     }
 }
@@ -268,25 +323,25 @@ fn search_tree(query: &Query, root: &Path, needle: &Needle, page: &mut Page) {
     let (done, outcomes) = mpsc::channel();
 
     let listed = thread::scope(|scope| {
-        let lister = scope.spawn(move || list(walk.build(), to_search, cutoff));
+        let lister = scope.spawn(move || list(walk.build(), to_search));
         for _ in 0..threads {
             let done = done.clone();
             let needle = needle.clone();
+            let counting = needle.counting();
             scope.spawn(move || {
                 let mut buffer = Vec::new();
                 // The lock is held while waiting, not while searching.
                 let next = || batches.lock().ok()?.recv().ok();
                 while let Some((number, files)) = next() {
-                    let is_cancelled = || cutoff.excludes(number);
-                    let mut found = Vec::new();
-                    for file in files {
-                        if is_cancelled() {
-                            break;
-                        }
-                        found.extend(search_file(&needle, file, &mut buffer, is_cancelled));
+                    let search = |file| {
+                        let only_counts = cutoff.is_before(number);
+                        let needle = if only_counts { &counting } else { &needle };
+                        search_file(needle, file, &mut buffer)
+                    };
+                    let found = files.into_iter().filter_map(search).collect();
+                    if done.send((number, found)).is_err() {
+                        break;
                     }
-                    // Nobody listens any more once the page is full.
-                    let _ = done.send((number, found));
                 }
             });
         }
@@ -298,13 +353,13 @@ fn search_tree(query: &Query, root: &Path, needle: &Needle, page: &mut Page) {
 }
 
 /// Passes the files on in batches and returns their number.
-fn list(walk: Walk, to_search: mpsc::SyncSender<Batch>, cutoff: &Cutoff) -> usize {
+fn list(walk: Walk, to_search: mpsc::SyncSender<Batch>) -> usize {
     let mut files = walk.filter_map(as_file);
     let mut listed = 0;
     for number in 0.. {
         let batch: Vec<_> = files.by_ref().take(BATCH).collect();
         listed += batch.iter().filter(|file| file.is_ok()).count();
-        if batch.is_empty() || cutoff.excludes(number) || to_search.send((number, batch)).is_err() {
+        if batch.is_empty() || to_search.send((number, batch)).is_err() {
             break;
         }
     }
@@ -315,16 +370,22 @@ fn search_file(
     needle: &Needle,
     file: Result<PathBuf, String>,
     buffer: &mut Vec<u8>,
-    is_cancelled: impl Fn() -> bool,
 ) -> Option<Outcome> {
     let path = match file {
         Ok(path) => path,
         Err(message) => return Some(Outcome::Unreadable(message)),
     };
-    match needle.scan(&path, buffer, is_cancelled) {
-        Ok(Scanned::Text { encoding, lines }) if !lines.is_empty() => {
-            Some(Outcome::Matches(path, encoding, lines))
-        }
+    match needle.scan(&path, buffer) {
+        Ok(Scanned::Text {
+            encoding,
+            lines,
+            matches: count @ 1..,
+        }) => Some(Outcome::Matches {
+            path,
+            encoding,
+            lines,
+            count,
+        }),
         Ok(_) => None,
         // Deleted since it was listed.
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -332,7 +393,7 @@ fn search_file(
     }
 }
 
-/// Takes the results in the order of the files until the page is full.
+/// Takes the results in the order of the files.
 fn collect(
     outcomes: impl Iterator<Item = (usize, Vec<Outcome>)>,
     cutoff: &Cutoff,
@@ -344,32 +405,31 @@ fn collect(
     let (mut matches, mut last) = (0_usize, 0);
     for (number, found) in outcomes {
         let count = |outcome: &Outcome| match outcome {
-            Outcome::Matches(_, _, lines) => lines.iter().filter(|l| l.hit.is_some()).count(),
+            Outcome::Matches { count, .. } => *count,
             Outcome::Unreadable(_) => 0,
         };
         matches += found.iter().map(count).sum::<usize>();
         last = last.max(number);
         waiting.insert(number, found);
-        if matches >= needle.max_matches() {
+        if matches >= needle.max_kept() {
             // Enough was found, though not necessarily what comes first.
             cutoff.lower(last);
         }
         while let Some(found) = waiting.remove(&next) {
             next += 1;
             for outcome in found {
-                let has_room = match outcome {
-                    Outcome::Matches(path, encoding, lines) => {
-                        page.take(shown_path(&path), &encoding, lines)
-                    }
-                    Outcome::Unreadable(message) => {
-                        page.note_unreadable(message);
-                        true
-                    }
-                };
-                if !has_room {
-                    cutoff.lower(0);
-                    return;
+                match outcome {
+                    Outcome::Matches {
+                        path,
+                        encoding,
+                        lines,
+                        count,
+                    } => page.take(shown_path(&path), &encoding, lines, count),
+                    Outcome::Unreadable(message) => page.note_unreadable(message),
                 }
+            }
+            if page.is_full() {
+                cutoff.lower(0);
             }
         }
     }
@@ -381,6 +441,10 @@ fn shown_path(path: &Path) -> &Path {
 }
 
 impl Query {
+    fn root(&self) -> &Path {
+        self.path.as_deref().unwrap_or(Path::new("."))
+    }
+
     /// The command line that repeats this search, starting with `ard`.
     fn args(&self, limits: &Overrides) -> Vec<OsString> {
         let mut options: Vec<OsString> = Vec::new();

@@ -123,7 +123,7 @@ fn repository(dir: &std::path::Path) {
 fn searching_10_000_files_takes_less_than_200_ms() {
     let dir = directory("performance_search");
     repository(&dir);
-    let cases: [(&str, &[&str]); 5] = [
+    let cases: [(&str, &[&str]); 7] = [
         ("one match, in the last file", &["fn rare_name"]),
         ("no match", &["fn missing_name"]),
         ("ignoring case", &["-i", "FN RARE_NAME"]),
@@ -132,6 +132,8 @@ fn searching_10_000_files_takes_less_than_200_ms() {
             &[r"^\w+ \w+_\w+\(\) \{\}$", "-m", "999"],
         ),
         ("20 of 500 matches", &["common_name"]),
+        ("20 of 1.2 million matches", &["value"]),
+        ("every line", &["^"]),
     ];
     let mut slowest = Duration::ZERO;
     for (name, args) in cases {
