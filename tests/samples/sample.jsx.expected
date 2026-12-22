@@ -1,0 +1,82 @@
+17-18 variable DAY
+19-19 variable REFRESH_MS
+21-21 variable TRACKS
+24-24 variable ROWS
+24-24 variable COLUMNS
+29-29 variable ticks
+30-30 variable lastTick
+31-37 variable wording
+  34-36 method wording::describe
+39-39 variable timer
+40-44 variable legacyNames
+46-47 variable LINE
+49-54 variable TEMPLATE
+56-60 function toMinutes
+62-62 function pad
+62-65 function toClock
+68-70 function compareTrains
+72-79 function Emitter
+81-92 method Emitter::on
+94-107 method Emitter::emit
+  97-103 function Emitter::emit::guarded
+108-108 method Emitter::clear
+110-117 method Emitter::withListeners
+119-126 class TimetableError
+  121-125 method TimetableError::constructor
+128-215 class Train
+  144-152 method Train::constructor
+  154-159 method Train::parse
+  161-163 method Train::created
+  165-165 method Train::delay
+  167-176 method Train::delay
+  179-181 method Train::expected
+  183-185 method Train::track
+  187-190 method Train::track
+  192-196 method Train::describe
+  198-202 method Train::#assertTrack
+  204-210 method Train::matches
+  212-214 method Train::toJSON
+217-228 class Clock
+  219-221 method Clock::constructor
+  223-227 method Clock::now
+232-237 function readTimetable
+239-274 function poll
+  247-251 function poll::wait
+  253-259 function poll::load
+276-306 variable storage
+  282-288 method storage::available
+  290-294 method storage::read
+  296-299 method storage::write
+  301-301 method storage::clear
+  303-305 method storage::forget
+311-313 function chooseTheme
+322-327 variable initialState
+329-357 function boardReducer
+359-359 variable BoardContext
+361-373 function useMinute
+  367-367 function useMinute::update
+375-397 function useTimetable
+  381-387 function useTimetable::follow
+399-426 class Boundary
+  405-407 method Boundary::getDerivedStateFromError
+  409-411 method Boundary::componentDidCatch
+  413-413 method Boundary::retry
+  415-425 method Boundary::render
+428-448 function withBoundary
+  430-445 class withBoundary::Guarded
+    433-436 method withBoundary::Guarded::report
+    438-444 method withBoundary::Guarded::render
+450-455 function Delay
+457-484 variable TrainRow
+  462-467 function TrainRow::handleKey
+487-503 function Search
+505-553 function default
+  515-515 function default::isAhead
+  523-525 function default::handleQuery
+555-561 function mount
+563-566 function renderText
+  564-564 function renderText::line
+568-590 variable exports
+  573-576 method exports::age
+  577-577 method exports::count
+  578-589 method exports::parse

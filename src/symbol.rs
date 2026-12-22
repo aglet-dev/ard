@@ -1,0 +1,333 @@
+//! Prints one symbol, found by its name.
+
+use std::fmt::Write;
+use std::path::Path;
+
+use serde::Serialize;
+
+use crate::budget::{Budget, elide_middle};
+use crate::config::{Config, Overrides};
+use crate::language::Language;
+use crate::model::{Envelope, Error, ErrorCode};
+use crate::outline::{Entry, entries, push_entries};
+use crate::reader::{self, ReadData, Reading, Selection, encoding_note, header_path};
+use crate::reader::{plural, truncation_note};
+use crate::resume::{command_line, json_args, outline_args, symbol_args};
+use crate::similar;
+use crate::syntax::{self, Kind, Symbol};
+
+const MAX_SUGGESTIONS: usize = 5;
+/// Header and hints share 500 characters.
+const MAX_HEADER_NAME: usize = 120;
+const MAX_DECLARATIONS: usize = 5;
+
+/// The `data` object of `ard symbol --json`: that of `read`, and the symbol.
+#[derive(Debug, Serialize)]
+pub struct SymbolData {
+    pub language: &'static str,
+    /// The file has syntax errors, so other symbols may be missing.
+    pub partial: bool,
+    pub symbol: Position,
+    /// Where else the symbol is declared without its body.
+    pub declarations: Vec<Lines>,
+    #[serde(flatten)]
+    pub text: ReadData,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Position {
+    pub kind: Kind,
+    pub name: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Lines {
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Debug)]
+pub struct Extract {
+    language: Language,
+    is_partial: bool,
+    symbol: Position,
+    declarations: Vec<Lines>,
+    reading: Reading,
+}
+
+/// The `data` object when no single symbol was found.
+#[derive(Debug, Serialize)]
+pub struct Choices {
+    pub path: String,
+    pub partial: bool,
+    /// Symbols that have the name. `--line` tells them apart.
+    pub candidates: Vec<Entry>,
+    /// Similar names, if none has it.
+    pub suggestions: Vec<String>,
+    #[serde(skip)]
+    left_out: usize,
+}
+
+#[derive(Debug)]
+pub struct NotFound {
+    pub error: Error,
+    /// `None` if the file could not be searched.
+    pub choices: Option<Choices>,
+}
+
+impl From<Error> for NotFound {
+    fn from(error: Error) -> Self {
+        Self {
+            error,
+            choices: None,
+        }
+    }
+}
+
+/// `line` selects the innermost symbol with the name that holds the line.
+pub fn symbol(
+    path: &Path,
+    name: &str,
+    line: Option<usize>,
+    config: &Config,
+) -> Result<Extract, NotFound> {
+    let source = syntax::parse(path)?;
+    let query = Name::new(name, source.language);
+    let matches: Vec<&Symbol> = source
+        .symbols
+        .iter()
+        .filter(|symbol| query.matches(&symbol.name))
+        .collect();
+    let choices = |candidates: &[&Symbol], suggestions: Vec<String>| {
+        let shown = entries(candidates.iter().copied(), &mut Budget::new(config));
+        Some(Choices {
+            path: path.to_string_lossy().into_owned(),
+            partial: source.is_partial,
+            left_out: candidates.len() - shown.len(),
+            candidates: shown,
+            suggestions,
+        })
+    };
+    let shown_path = path.display();
+    if matches.is_empty() {
+        let names = source.symbols.iter().map(|symbol| symbol.name.as_str());
+        let similar = similar::closest_names(query.last(), names, MAX_SUGGESTIONS);
+        let mut message = format!("no symbol '{name}' in '{shown_path}'");
+        if source.is_partial {
+            message += ", which has syntax errors that can hide symbols";
+        }
+        return Err(NotFound {
+            error: Error::new(ErrorCode::NotFound, message),
+            choices: choices(&[], similar.into_iter().map(str::to_owned).collect()),
+        });
+    }
+    let selected = match line {
+        Some(line) => innermost(&matches, line),
+        None => without_secondary(&matches),
+    };
+    let (Some(first), Some(last)) = (selected.first(), selected.last()) else {
+        let line = line.unwrap_or_default();
+        return Err(NotFound {
+            error: Error::new(
+                ErrorCode::NotFound,
+                format!("no symbol '{name}' in '{shown_path}' holds line {line}"),
+            ),
+            choices: choices(&matches, Vec::new()),
+        });
+    };
+    // Several on the same lines, as in minified code, print the same.
+    let same_lines = |symbol: &&Symbol| (symbol.start, symbol.end) == (last.start, last.end);
+    if !selected.iter().all(same_lines) {
+        return Err(NotFound {
+            error: Error::new(
+                ErrorCode::Ambiguous,
+                format!(
+                    "'{name}' is the name of {} in '{shown_path}'",
+                    plural(selected.len(), "symbol")
+                ),
+            ),
+            choices: choices(&selected, Vec::new()),
+        });
+    }
+    let selection = Selection::Lines {
+        start: first.start,
+        end: Some(first.end),
+    };
+    let declarations = matches.iter().filter(|other| {
+        other.is_declaration && other.name == first.name && other.start != first.start
+    });
+    Ok(Extract {
+        language: source.language,
+        is_partial: source.is_partial,
+        declarations: declarations
+            .map(|other| Lines {
+                start: other.start,
+                end: other.end,
+            })
+            .collect(),
+        symbol: Position {
+            kind: first.kind,
+            name: first.name.clone(),
+            start: first.start,
+            end: first.end,
+        },
+        reading: reader::read(path, selection, config)?,
+    })
+}
+
+/// A name to look for, with `.` between its parts.
+struct Name {
+    text: String,
+    /// Given as `::open`: nothing may stand before it.
+    is_absolute: bool,
+}
+
+impl Name {
+    fn new(name: &str, language: Language) -> Self {
+        let mut text = name.trim().replace("::", ".");
+        if language == Language::Ruby {
+            // As in `Reader#open`.
+            text = text.replace('#', ".");
+        }
+        let is_absolute = text.starts_with('.');
+        Self {
+            text: text.trim_start_matches('.').to_owned(),
+            is_absolute,
+        }
+    }
+
+    fn matches(&self, name: &str) -> bool {
+        let name = name.replace("::", ".");
+        let before = name.strip_suffix(self.text.as_str());
+        !self.text.is_empty()
+            && before.is_some_and(|before| {
+                before.is_empty() || (!self.is_absolute && before.ends_with('.'))
+            })
+    }
+
+    fn last(&self) -> &str {
+        self.text.rsplit('.').next().unwrap_or_default()
+    }
+}
+
+/// The smallest symbols that hold the line.
+fn innermost<'a>(matches: &[&'a Symbol], line: usize) -> Vec<&'a Symbol> {
+    let holding = matches
+        .iter()
+        .filter(|symbol| (symbol.start..=symbol.end).contains(&line));
+    let length = |symbol: &&Symbol| symbol.end - symbol.start;
+    let smallest = holding.clone().map(&length).min();
+    holding
+        .filter(|symbol| Some(length(symbol)) == smallest)
+        .copied()
+        .collect()
+}
+
+/// Leaves out what only goes along with another match: the impl blocks and the
+/// constructors of a type, and declarations of something that is defined.
+fn without_secondary<'a>(matches: &[&'a Symbol]) -> Vec<&'a Symbol> {
+    let is_secondary = |symbol: &Symbol| {
+        let owner = symbol.name.rsplit_once("::");
+        matches.iter().any(|other| {
+            (symbol.kind == Kind::Impl && other.kind != Kind::Impl)
+                || (symbol.is_declaration && !other.is_declaration && other.name == symbol.name)
+                || owner.is_some_and(|(owner, name)| {
+                    other.name == owner && owner.rsplit("::").next() == Some(name)
+                })
+        })
+    };
+    let primary = matches.iter().filter(|symbol| !is_secondary(symbol));
+    primary.copied().collect()
+}
+
+impl Extract {
+    /// Text output: header, numbered lines, then a command for hidden text.
+    pub fn to_text(&self, path: &Path, limits: &Overrides) -> String {
+        let (symbol, data) = (&self.symbol, &self.reading.data);
+        let name = elide_middle(&symbol.name, MAX_HEADER_NAME);
+        let partial = if self.is_partial {
+            "partial: syntax errors | "
+        } else {
+            ""
+        };
+        let mut out = format!(
+            "{} | {} {name} | lines {}-{} of {}-{} | {} | {partial}{}\n",
+            header_path(&data.path),
+            symbol.kind.name(),
+            data.start,
+            data.end,
+            symbol.start,
+            symbol.end,
+            encoding_note(&data.encoding, data.encoding_guessed, data.replacements),
+            truncation_note(!self.reading.hidden.is_empty()),
+        );
+        self.reading.push_body(&mut out, path, limits);
+        if !self.declarations.is_empty() {
+            let shown = self.declarations.iter().take(MAX_DECLARATIONS);
+            let lines: Vec<String> = shown
+                .map(|lines| format!("{}-{}", lines.start, lines.end))
+                .collect();
+            let more = match self.declarations.len() - lines.len() {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            let _ = writeln!(out, "also declared at: {}{more}", lines.join(", "));
+        }
+        out
+    }
+
+    pub fn to_envelope(self, path: &Path, limits: &Overrides) -> Envelope<SymbolData> {
+        let next = self.reading.hidden.first();
+        let next = next.map(|next| next.args(path, limits));
+        let data = SymbolData {
+            language: self.language.name(),
+            partial: self.is_partial,
+            symbol: self.symbol,
+            declarations: self.declarations,
+            text: self.reading.data,
+        };
+        let envelope = Envelope::success("symbol", data);
+        match next {
+            Some(args) => envelope.truncated(json_args(&args)),
+            None => envelope,
+        }
+    }
+}
+
+impl Choices {
+    /// What follows the error message in text output.
+    pub fn to_text(&self, path: &Path, name: &str) -> String {
+        let mut out = String::new();
+        push_entries(&mut out, &self.candidates);
+        if !self.suggestions.is_empty() {
+            let _ = writeln!(out, "similar: {}", self.suggestions.join(", "));
+        }
+        if let Some(first) = self.candidates.first()
+            && let Some(command) = command_line(&symbol_args(path, name, first.start))
+        {
+            let _ = writeln!(out, "select one: {command}");
+        }
+        if (self.left_out > 0 || self.candidates.is_empty())
+            && let Some(command) = command_line(&outline_args(path))
+        {
+            let left_out = match self.left_out {
+                0 => String::new(),
+                count => format!("{count} more | "),
+            };
+            let _ = writeln!(out, "{left_out}all symbols: {command}");
+        }
+        out
+    }
+
+    pub fn to_envelope(self, error: Error, path: &Path) -> Envelope<Self> {
+        let is_truncated = self.left_out > 0;
+        let envelope = Envelope::failure_with("symbol", error, self);
+        if is_truncated {
+            envelope.truncated(json_args(&outline_args(path)))
+        } else {
+            envelope
+        }
+    }
+}

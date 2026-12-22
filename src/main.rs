@@ -8,12 +8,14 @@ use std::process::exit;
 
 use ard::config::{self, Config, OnInvalid, Overrides};
 use ard::model::{Envelope, Error, ErrorCode, ExitCode};
+use ard::outline;
 use ard::reader::{self, Selection};
 use ard::shim::{self, install};
 use ard::similar;
+use ard::symbol::{self, NotFound};
 use clap::{CommandFactory, Parser};
 
-const COMMANDS: [&str; 5] = ["read", "shims", "exec", "env", "help"];
+const COMMANDS: [&str; 7] = ["read", "outline", "symbol", "shims", "exec", "env", "help"];
 
 /// Leads the calls that the files in a shim directory make. Not documented,
 /// and unlikely as a file name.
@@ -31,7 +33,7 @@ static AT_STARTUP: extern "C" fn() = shim::sys::note_startup_state;
 
 /// Commands of the 1.0 interface that this build does not implement yet.
 /// Each one moves to a variant of `Command` when it is written.
-const PLANNED: [&str; 6] = ["outline", "symbol", "search", "batch", "pack", "mcp"];
+const PLANNED: [&str; 4] = ["search", "batch", "pack", "mcp"];
 
 /// Read code within a fixed character budget.
 #[derive(Parser)]
@@ -67,6 +69,38 @@ enum Command {
         guessed encoding, which the header names. Invalid bytes in UTF-8 text are\n\
         replaced by U+FFFD and counted in the header. Binary files are refused.")]
     Read(ReadArgs),
+
+    /// List the symbols of a source file
+    #[command(after_help = "\
+        Languages: Rust, Python, TypeScript, TSX, JavaScript, JSX, Go, C, C++, Java, C#\n\
+        and Ruby, told by the file extension. Each line gives first and last line, kind,\n\
+        qualified name and signature. Fields and local variables are not listed. A file\n\
+        with syntax errors is marked 'partial'.")]
+    Outline {
+        /// Path of a source file
+        file: PathBuf,
+
+        /// Leave out the first N symbols, to continue an outline
+        #[arg(long, value_name = "N", default_value_t = 0, hide_default_value = true)]
+        skip: usize,
+    },
+
+    /// Print a function, type or other symbol of a source file
+    #[command(after_help = "\
+        NAME is a name such as 'open', or a qualified one such as 'Reader::open' or\n\
+        'Reader.open'. '::open' is only the outermost one. If several symbols have the\n\
+        name, they are listed and the exit code is 3.")]
+    Symbol {
+        /// Path of a source file
+        file: PathBuf,
+
+        /// Name of the symbol
+        name: String,
+
+        /// Of several symbols with the name, print the innermost one that holds line N
+        #[arg(long, value_name = "N", value_parser = config::parse_limit)]
+        line: Option<NonZeroUsize>,
+    },
 
     /// Create stand-ins for sed, cat, head, tail and grep
     #[command(after_help = "\
@@ -150,6 +184,18 @@ impl ReadArgs {
 struct Failure {
     command: Option<&'static str>,
     error: Error,
+    /// Replaces the plain error message, in the format that was asked for.
+    report: Option<String>,
+}
+
+impl Failure {
+    fn new(command: Option<&'static str>, error: Error) -> Self {
+        Self {
+            command,
+            error,
+            report: None,
+        }
+    }
 }
 
 fn main() -> std::process::ExitCode {
@@ -163,15 +209,9 @@ fn main() -> std::process::ExitCode {
     let command = name_command(&mut args);
     let json = wants_json(&args);
     let result = match command {
-        CommandName::Mistyped(error) => Err(Failure {
-            command: Some("read"),
-            error,
-        }),
+        CommandName::Mistyped(error) => Err(Failure::new(Some("read"), error)),
         CommandName::Known(name) => match Cli::try_parse_from(&args) {
-            Ok(cli) => run(&cli).map_err(|error| Failure {
-                command: name,
-                error,
-            }),
+            Ok(cli) => run(&cli, name),
             Err(error) => return report_parse_error(&error, name, json).into(),
         },
     };
@@ -182,16 +222,68 @@ fn main() -> std::process::ExitCode {
     code.into()
 }
 
-fn run(cli: &Cli) -> Result<Vec<u8>, Error> {
-    let limits = Overrides {
-        max_chars: cli.max_chars,
-        max_line_len: cli.max_line_len,
-        max_matches: None,
-    };
+fn run(cli: &Cli, name: Option<&'static str>) -> Result<Vec<u8>, Failure> {
+    if let Command::Symbol {
+        file,
+        name: symbol,
+        line,
+    } = &cli.command
+    {
+        return print_symbol(cli, file, symbol, *line);
+    }
+    answer(cli).map_err(|error| Failure::new(name, error))
+}
+
+impl Cli {
+    fn limits(&self) -> Overrides {
+        Overrides {
+            max_chars: self.max_chars,
+            max_line_len: self.max_line_len,
+            max_matches: None,
+        }
+    }
+
+    fn config(&self) -> Result<Config, Error> {
+        let env = |name: &str| std::env::var_os(name);
+        Config::resolve(&self.limits(), OnInvalid::Reject, env)
+    }
+}
+
+/// Unlike other commands, this one can fail with something to choose from.
+fn print_symbol(
+    cli: &Cli,
+    file: &Path,
+    name: &str,
+    line: Option<NonZeroUsize>,
+) -> Result<Vec<u8>, Failure> {
+    let limits = cli.limits();
+    let line = line.map(NonZeroUsize::get);
+    let result = cli.config().map_err(NotFound::from);
+    let result = result.and_then(|config| symbol::symbol(file, name, line, &config));
+    match result {
+        Ok(extract) if cli.json => Ok(json_line(&extract.to_envelope(file, &limits))),
+        Ok(extract) => Ok(extract.to_text(file, &limits).into()),
+        Err(NotFound { error, choices }) => {
+            let report = choices.map(|choices| {
+                if cli.json {
+                    choices.to_envelope(error.clone(), file).to_json() + "\n"
+                } else {
+                    format!("error: {error}\n{}", choices.to_text(file, name))
+                }
+            });
+            Err(Failure {
+                report,
+                ..Failure::new(Some("symbol"), error)
+            })
+        }
+    }
+}
+
+fn answer(cli: &Cli) -> Result<Vec<u8>, Error> {
+    let limits = cli.limits();
     match &cli.command {
         Command::Read(args) => {
-            let env = |name: &str| std::env::var_os(name);
-            let config = Config::resolve(&limits, OnInvalid::Reject, env)?;
+            let config = cli.config()?;
             if args.file == Path::new("-") {
                 return Err(Error::new(
                     ErrorCode::Usage,
@@ -205,6 +297,15 @@ fn run(cli: &Cli) -> Result<Vec<u8>, Error> {
                 reading.to_text(&args.file, &limits).into()
             })
         }
+        Command::Outline { file, skip } => {
+            let listing = outline::outline(file, *skip, &cli.config()?)?;
+            Ok(if cli.json {
+                json_line(&listing.to_envelope(file, &limits))
+            } else {
+                listing.to_text(file, &limits).into()
+            })
+        }
+        Command::Symbol { .. } => unreachable!("run() handles it"),
         Command::Shims { dir, check } => {
             let report = if *check {
                 install::check(dir)?
@@ -228,11 +329,7 @@ fn run(cli: &Cli) -> Result<Vec<u8>, Error> {
         }
         Command::Exec { shims, command } => {
             let (error, code) = install::exec(shims.as_deref(), &limits, command);
-            let failure = Failure {
-                command: Some("exec"),
-                error,
-            };
-            report_failure(failure, cli.json);
+            report_failure(Failure::new(Some("exec"), error), cli.json);
             exit(code);
         }
         Command::Planned(args) => Err(Error::new(
@@ -327,22 +424,18 @@ fn report_parse_error(error: &clap::Error, command: Option<&'static str>, json: 
         .split("\n\nFor more information")
         .next()
         .unwrap_or(message);
-    report_failure(
-        Failure {
-            command,
-            error: Error::new(ErrorCode::Usage, message.trim()),
-        },
-        json,
-    )
+    let error = Error::new(ErrorCode::Usage, message.trim());
+    report_failure(Failure::new(command, error), json)
 }
 
 fn report_failure(failure: Failure, json: bool) -> ExitCode {
     let code = failure.error.code.exit_code();
     if json {
-        let output = Envelope::failure(failure.command, failure.error).to_json();
-        emit(io::stdout(), output + "\n", code)
+        let envelope = || Envelope::failure(failure.command, failure.error).to_json() + "\n";
+        emit(io::stdout(), failure.report.unwrap_or_else(envelope), code)
     } else {
-        emit(io::stderr(), format!("error: {}\n", failure.error), code)
+        let message = || format!("error: {}\n", failure.error);
+        emit(io::stderr(), failure.report.unwrap_or_else(message), code)
     }
 }
 

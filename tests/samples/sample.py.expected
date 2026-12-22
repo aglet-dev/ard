@@ -1,0 +1,90 @@
+34-36 function load_toml
+40-42 function load_toml
+45-45 variable __version__
+46-51 variable __all__
+53-54 variable MM_PER_M
+55-55 variable MM_PER_FT
+56-56 variable MAX_GAP_SECONDS
+60-70 variable LINE_PATTERN
+72-80 variable STATION_NAMES
+85-85 type Level
+86-90 type Sink
+93-94 class PegelError
+97-97 class ParseError
+100-109 class ImplausibleError
+  104-107 method ImplausibleError::__init__
+  109-109 method ImplausibleError::__str__
+112-128 class Quality
+  119-124 method Quality::parse
+  126-128 method Quality::symbol
+131-171 class Reading
+  143-145 method Reading::level_m
+  147-150 method Reading::level_ft
+  152-162 method Reading::parse
+  164-171 method Reading::with_quality
+174-181 class Filter
+  179-179 method Filter::feed
+  181-181 method Filter::reset
+184-202 class RangeFilter
+  190-194 method RangeFilter::__init__
+  196-199 method RangeFilter::feed
+  201-202 method RangeFilter::reset
+205-267 class SpikeFilter
+  214-233 class SpikeFilter::Window
+    217-218 method SpikeFilter::Window::__init__
+    220-221 method SpikeFilter::Window::push
+    223-229 method SpikeFilter::Window::median
+    231-233 method SpikeFilter::Window::full
+  236-239 method SpikeFilter::__init__
+  241-264 method SpikeFilter::feed
+    247-248 function SpikeFilter::feed::within
+  266-267 method SpikeFilter::reset
+270-305 class Registry
+  273-274 method Registry::__init__
+  276-277 method Registry::get
+  279-280 method Registry::get
+  282-287 method Registry::get
+  289-299 method Registry::add
+  301-302 method Registry::__iter__
+  304-305 method Registry::__len__
+308-308 variable FILTERS
+311-311 variable clamp
+314-325 function register
+  321-323 function register::wrap
+330-355 class DuplicateFilter
+  335-337 method DuplicateFilter::__init__
+  339-342 method DuplicateFilter::__lt__
+  344-345 method DuplicateFilter::__eq__
+  347-352 method DuplicateFilter::feed
+  354-355 method DuplicateFilter::reset
+358-430 class Gauge
+  365-367 method Gauge::title
+  369-372 method Gauge::offset
+  374-378 method Gauge::offset
+  380-382 method Gauge::offset
+  384-389 method Gauge::gaps
+  391-430 method Gauge::summary
+    401-406 function Gauge::summary::flood_class
+    408-416 class Gauge::summary::Trend
+      411-413 method Gauge::summary::Trend::__init__
+      415-416 method Gauge::summary::Trend::per_hour
+433-478 class Pipeline
+  436-440 method Pipeline::__init__
+  442-444 method Pipeline::from_names
+  446-454 method Pipeline::session
+  456-466 method Pipeline::push
+  468-478 method Pipeline::drain
+486-491 function read_lines
+494-504 function simulate
+  497-499 function simulate::level
+506-509 variable REPORTS
+512-514 function report
+517-519 function json_report
+522-542 function text_report
+  530-538 function text_report::render
+545-557 variable HTML_PAGE
+560-563 function html_report
+566-580 function build_parser
+583-603 function run
+606-606 variable exit_codes
+607-612 function main

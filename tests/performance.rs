@@ -43,6 +43,31 @@ fn reading_200_lines_of_a_1_mb_file_takes_less_than_15_ms() {
     assert!(read < Duration::from_millis(15), "{read:?}");
 }
 
+#[test]
+#[ignore = "measures time"]
+fn an_outline_of_5000_lines_takes_less_than_30_ms() {
+    let dir = directory("performance_outline");
+    let samples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/samples");
+    let mut slow = Vec::new();
+    for name in [
+        "rs", "py", "ts", "tsx", "jsx", "go", "c", "cpp", "java", "cs", "rb",
+    ] {
+        let file = format!("sample.{name}");
+        let source = std::fs::read_to_string(samples.join(&file)).unwrap();
+        // Ruby stops reading at this mark.
+        let lines = source.lines().take_while(|line| *line != "__END__");
+        let lines: Vec<&str> = lines.collect();
+        let lines: Vec<&str> = lines.iter().copied().cycle().take(5000).collect();
+        std::fs::write(dir.join(&file), lines.join("\n")).unwrap();
+        let time = p95(&dir, &["outline", &file]);
+        println!("p95 of 100 runs: outline of 5000 lines of .{name} {time:.2?}");
+        if time >= Duration::from_millis(30) {
+            slow.push((name, time));
+        }
+    }
+    assert!(slow.is_empty(), "{slow:?}");
+}
+
 #[cfg(unix)]
 #[test]
 #[ignore = "measures time"]

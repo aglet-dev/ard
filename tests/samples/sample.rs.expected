@@ -1,0 +1,122 @@
+11-12 const MAX_PROGRAM
+13-13 const TICK
+14-17 const BANNER
+22-26 static UNITS
+29-31 static CREATED
+33-34 type Result
+35-35 type Callback
+37-50 macro zone
+52-52 macro ticks
+54-55 module remote
+57-70 enum PlanError
+72-83 impl fmt::Display for PlanError
+  73-82 method PlanError::fmt
+85-85 impl std::error::Error for PlanError
+87-89 impl From<ParseIntError> for PlanError
+  88-88 method PlanError::from
+90-96 impl From<io::Error> for PlanError
+  91-95 method PlanError::from
+98-98 struct Litres
+99-101 struct Seconds
+103-105 struct Dry
+107-107 struct Wet
+109-122 struct Zone
+126-176 impl Zone
+  127-128 const Zone::FLOW
+  129-129 const Zone::DRY_BELOW
+  131-134 method Zone::new
+  137-140 method Zone::with_moisture
+  142-142 method Zone::is_large
+  144-153 method Zone::thirsty
+  155-175 method Zone::duration
+    166-169 function Zone::duration::round_up
+178-178 impl Default for Zone
+  178-178 method Zone::default
+180-193 impl std::str::FromStr for Zone
+  181-181 type Zone::Err
+  183-192 method Zone::from_str
+195-201 union ValveWord
+203-209 impl ValveWord
+  204-208 method ValveWord::checksum
+211-236 trait Sink
+  213-214 type Sink::Receipt
+  215-215 type Sink::Error
+  217-218 const Sink::BATCH
+  220-220 method Sink::accept
+  222-227 method Sink::finish
+  229-235 method Sink::report
+238-238 trait Labelled
+  238-238 method Labelled::label
+240-244 impl Labelled for Zone
+  241-243 method Zone::label
+246-250 impl Labelled for Vec
+  247-249 method Vec::label
+252-258 struct Program
+260-265 struct MemorySink
+267-277 impl MemorySink
+  271-273 method MemorySink::new
+  275-275 method MemorySink::len
+  276-276 method MemorySink::is_empty
+279-293 impl Sink<P> for MemorySink
+  280-280 type MemorySink::Receipt
+  281-282 type MemorySink::Error
+  283-283 const MemorySink::BATCH
+  285-288 method MemorySink::accept
+  290-292 method MemorySink::finish
+295-298 struct Ring
+300-317 impl Ring
+  301-301 const Ring::CAPACITY
+  303-305 method Ring::new
+  307-316 method Ring::push
+319-325 impl Extend<T> for Ring
+  320-324 method Ring::extend
+327-335 impl Iterator for Ring
+  328-328 type Ring::Item
+  330-330 method Ring::next
+  332-334 method Ring::size_hint
+337-343 struct Planner
+345-429 impl Planner
+  346-355 method Planner::new
+  357-363 method Planner::filter
+  365-367 method Planner::add
+  369-428 method Planner::plan
+    382-387 struct Planner::plan::Key
+    389-393 impl Planner::plan::Key
+      390-392 method Planner::plan::Key::of
+431-435 impl Drop for Planner
+  432-434 method Planner::drop
+437-437 impl Send for ValveWord
+440-441 function strlen
+442-444 function abs
+447-457 function valve_jammed
+459-530 module notation
+  465-466 const notation::REMARK
+  467-467 static notation::OPEN
+  469-471 enum notation::Place
+  473-477 struct notation::Reader
+  479-508 impl notation::Reader
+    480-482 method notation::Reader::new
+    484-503 method notation::Reader::read
+    505-507 method notation::Reader::place
+  510-513 function notation::strip
+  515-522 function notation::parse_all
+  524-529 module notation::sizes
+    525-526 const notation::sizes::CAN
+    528-528 function notation::sizes::cans
+532-541 function pretty
+543-543 function wait_for
+545-575 function main
+  559-561 struct main::LogSink
+  563-572 impl main::Sink for LogSink
+    564-564 type main::LogSink::Receipt
+    565-565 type main::LogSink::Error
+    567-571 method main::LogSink::accept
+577-610 module tests
+  581-581 function tests::herbs
+  583-587 function tests::dry_zones_are_thirsty
+  590-598 function tests::empty_planner_fails
+  600-600 struct tests::Failing
+  602-609 impl tests::Sink for Failing
+    603-603 type tests::Failing::Receipt
+    604-604 type tests::Failing::Error
+    606-608 method tests::Failing::accept
