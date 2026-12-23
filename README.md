@@ -323,6 +323,7 @@ The number before `+` and `|` is that of the line in the new file, the one befor
 - A changed line over the line limit is shown from shortly before the first
   difference. `--skip N --col N` reads it on.
 - Symbols come from both versions of the file, so a deleted function is found, too.
+  The parts of a long function are not listed, but found by name, as in `ard symbol`.
   `partial` means that a version has syntax errors, and that symbols may be missing.
 - The output is no patch. To save or apply a change, use `git diff` itself. That is
   also why there is no shim for `git`.

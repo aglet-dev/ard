@@ -1280,7 +1280,8 @@ mod tests {
         };
         let of = |paths: &[&str]| {
             let changes: Vec<Change> = paths.iter().map(|path| change(path)).collect();
-            directories_note(&directories(&changes)).unwrap_or_default()
+            let note = directories_note(&directories(&changes));
+            note.unwrap_or_default().replace('\\', "/")
         };
         assert_eq!(
             of(&["src/a/x", "src/b/x", "src/b/c/y", "src/z"]),

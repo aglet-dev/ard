@@ -372,6 +372,37 @@ one symbol: ard diff a.rs Reader::open
 }
 
 #[test]
+fn a_part_of_a_long_function_is_found_but_not_listed() {
+    let repo = Repo::git("part");
+    let calls = |name: &str, last: &str| {
+        let lines = "        call();\n".repeat(60);
+        format!("    {name}(() => {{\n{lines}        {last};\n    }});\n")
+    };
+    let source = |second: &str| {
+        let parts = calls("first", "end()") + &calls("second", second);
+        format!("function long() {{\n{parts}}}\n")
+    };
+    repo.write("a.js", source("end()"));
+    repo.commit();
+    repo.write("a.js", source("changed()"));
+    assert_eq!(
+        files(&repo.json(&["--stat"]))[0].2,
+        ["changed long".to_owned()]
+    );
+    let outline = repo_outline(&repo, "a.js");
+    assert!(outline.contains("block | second"), "{outline}");
+    let part = repo.json(&["a.js", "second"]);
+    assert_eq!(part["data"]["symbol"]["kind"], "block");
+    assert_eq!(part["data"]["symbol"]["added"], 1);
+    assert_eq!(repo.json(&["a.js", "first"])["data"]["symbol"]["added"], 0);
+}
+
+fn repo_outline(repo: &Repo, file: &str) -> String {
+    let output = ard(&["outline", file]).current_dir(&repo.root).output();
+    text(&output.unwrap().stdout).to_owned()
+}
+
+#[test]
 fn of_several_functions_with_the_name_only_changed_ones_count() {
     let repo = Repo::git("ambiguous");
     let class = |name: &str, value: u32| {

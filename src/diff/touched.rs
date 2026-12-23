@@ -9,6 +9,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use super::patch::{FilePatch, Op, Row};
+use crate::errors::Lines;
 use crate::language::Language;
 use crate::syntax::{self, Kind, Symbol};
 
@@ -19,12 +20,6 @@ pub enum Fate {
     Added,
     Changed,
     Removed,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Lines {
-    pub start: usize,
-    pub end: usize,
 }
 
 /// A symbol with changed lines in it.
@@ -268,7 +263,7 @@ impl Outlines {
 /// A piece of a long function. It is found by name, but the function is what
 /// counts as changed.
 pub fn is_part(symbol: &Symbol) -> bool {
-    symbol.kind.name() == "block"
+    symbol.kind == Kind::Block
 }
 
 /// Whether the symbols of a file at this path can be told.
