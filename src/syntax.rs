@@ -193,10 +193,7 @@ pub fn parse(path: &Path) -> Result<Outline, Error> {
     };
     let language = Language::supported(path)?;
     if file.metadata().map_err(failed)?.len() > MAX_BYTES {
-        return Err(Error::new(
-            ErrorCode::Io,
-            format!("'{}' is over 10 MB, the limit for outlines", path.display()),
-        ));
+        return Err(too_large(path));
     }
     let (text, encoding, replacements) = decode(&mut file, encoding).map_err(failed)?;
     let language = language.refine(path, &text);
@@ -215,6 +212,24 @@ pub fn parse(path: &Path) -> Result<Outline, Error> {
         symbols,
         tree,
     })
+}
+
+/// The symbols of text that is not on disk, such as the old version of a file,
+/// and whether it has syntax errors. `path` tells the language.
+pub(crate) fn parse_text(path: &Path, text: &str) -> Result<(Vec<Symbol>, bool), Error> {
+    let language = Language::supported(path)?;
+    if text.len() as u64 > MAX_BYTES {
+        return Err(too_large(path));
+    }
+    let (tree, symbols) = symbols_of(text, language.refine(path, text));
+    Ok((symbols, tree.root_node().has_error()))
+}
+
+fn too_large(path: &Path) -> Error {
+    Error::new(
+        ErrorCode::Io,
+        format!("'{}' is over 10 MB, the limit for outlines", path.display()),
+    )
 }
 
 /// The whole text, decoded as `read` does, so that lines are the same.
