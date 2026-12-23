@@ -182,6 +182,8 @@ fn json_output_has_the_fields_of_read_and_the_symbol() {
             "data": {
                 "language": "rust",
                 "partial": false,
+                "unparsed": [],
+                "more_unparsed": 0,
                 "symbol": { "kind": "method", "name": "Writer::close", "start": 16, "end": 16 },
                 "declarations": [],
                 "path": "a.rs",
@@ -455,6 +457,31 @@ extension [Int] {
 }
 
 #[test]
+fn parts_of_long_functions_are_found_if_no_symbol_has_the_name() {
+    let dir = directory("symbol_blocks");
+    let lines = "    call()\n".repeat(60);
+    let part = |name: &str| format!("  {name} {{\n{lines}  }}\n");
+    let (top, body, end) = (part("TopBar"), part("Body"), part("Body"));
+    let source = format!("fun Screen() {{\n{top}{body}{end}}}\nfun TopBar() {{}}\n");
+    fs::write(dir.join("a.kt"), source).unwrap();
+    let (code, json) = run(&dir, &["symbol", "a.kt", "TopBar"]);
+    assert_eq!(
+        (code, &json["data"]["symbol"]["kind"]),
+        (0, &json!("function"))
+    );
+    for args in [&["Screen::TopBar"][..], &["TopBar", "--line", "9"]] {
+        let (code, json) = run(&dir, &[&["symbol", "a.kt"], args].concat());
+        let block = json!({"kind": "block", "name": "Screen::TopBar", "start": 2, "end": 63});
+        assert_eq!((code, &json["data"]["symbol"]), (0, &block), "{args:?}");
+    }
+    let (code, json) = run(&dir, &["symbol", "a.kt", "Body"]);
+    assert_eq!(code, 3);
+    assert_eq!(json["data"]["candidates"][1]["start"], 126);
+    let (code, json) = run(&dir, &["symbol", "a.kt", "Body", "--line", "130"]);
+    assert_eq!((code, &json["data"]["start"]), (0, &json!(126)));
+}
+
+#[test]
 fn files_it_cannot_search_give_the_errors_of_outline() {
     let dir = directory("symbol_refused");
     fs::write(dir.join("a.txt"), "open").unwrap();
@@ -470,5 +497,5 @@ fn files_it_cannot_search_give_the_errors_of_outline() {
     assert_eq!(json["data"]["partial"], true);
     let (_, json) = run(&dir, &["symbol", "b.rs", "close"]);
     let message = json["error"]["message"].as_str().unwrap();
-    assert!(message.contains("syntax errors"), "{message}");
+    assert!(message.contains("line 2 could not be parsed"), "{message}");
 }

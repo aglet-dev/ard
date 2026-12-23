@@ -18,6 +18,8 @@
 //! * `@accessor`: belongs to the Kotlin property before it.
 //! * `@tail`: text that belongs to the symbol on the line before it.
 //!
+//! The parts of long functions are found without a query, in `blocks.rs`.
+//!
 //! If several patterns match one symbol, the first one in the file counts.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -28,11 +30,14 @@ use std::path::Path;
 use serde::{Serialize, Serializer};
 use tree_sitter::{Node, Parser, Tree};
 
+use crate::blocks::{self, Block, blocks};
 use crate::encoding::{self, TextEncoding};
+use crate::errors::Unparsed;
 use crate::language::Language;
 use crate::model::{Error, ErrorCode};
 use crate::query::Query;
 use crate::reader::{binary, cannot_read, open};
+use crate::swift;
 
 /// Larger files are refused: a syntax tree takes many times their size.
 pub const MAX_BYTES: u64 = 10 * 1024 * 1024;
@@ -61,6 +66,7 @@ macro_rules! kinds {
 kinds! {
     Actor "actor",
     Annotation "annotation",
+    Block "block",
     Class "class",
     Concept "concept",
     Const "const",
@@ -132,7 +138,7 @@ impl Kind {
         )
     }
 
-    fn is_value(self) -> bool {
+    pub(crate) fn is_value(self) -> bool {
         matches!(self, Self::Const | Self::Static | Self::Variable)
     }
 }
@@ -149,20 +155,31 @@ pub struct Symbol {
     pub depth: usize,
     /// On one line, without attributes, comments and body.
     pub signature: String,
+    /// Bytes of the text with the signature, without the attributes above it.
+    pub signature_range: Range<usize>,
     /// A prototype, an overload signature and the like: if the symbol is also
     /// defined in the file, that is the one to show.
     pub is_declaration: bool,
 }
 
-/// All symbols of a file, in the order of their first lines.
+impl Symbol {
+    pub fn holds(&self, line: usize) -> bool {
+        (self.start..=self.end).contains(&line)
+    }
+}
+
+/// All symbols of a file, in the order of their first lines. A long function is
+/// followed by its parts, as symbols of the kind `Block`.
 #[derive(Debug)]
 pub struct Outline {
+    /// As decoded.
+    pub text: String,
     pub language: Language,
     pub encoding: TextEncoding,
     pub replacements: usize,
     pub total_lines: usize,
-    /// The file has syntax errors, so symbols may be missing.
-    pub is_partial: bool,
+    /// Lines the grammar did not understand, so symbols may be missing.
+    pub unparsed: Unparsed,
     pub symbols: Vec<Symbol>,
     /// Kept so that the caller decides whether to spend time on freeing it.
     pub(crate) tree: Tree,
@@ -186,12 +203,15 @@ pub fn parse(path: &Path) -> Result<Outline, Error> {
     let (tree, symbols) = symbols_of(&text, language);
     let breaks = text.bytes().filter(|byte| *byte == b'\n').count();
     let open_line = !text.is_empty() && !text.ends_with('\n');
+    let total_lines = breaks + usize::from(open_line);
+    let unparsed = Unparsed::of(tree.root_node(), &text);
     Ok(Outline {
+        text,
         language,
         encoding,
         replacements,
-        total_lines: breaks + usize::from(open_line),
-        is_partial: tree.root_node().has_error(),
+        total_lines,
+        unparsed,
         symbols,
         tree,
     })
@@ -219,7 +239,10 @@ fn symbols_of(text: &str, language: Language) -> (Tree, Vec<Symbol>) {
     parser
         .set_language(&grammar)
         .expect("the grammar fits the library");
-    let tree = parser.parse(text, None).expect("nothing cancels parsing");
+    let mut tree = parser.parse(text, None).expect("nothing cancels parsing");
+    if language == Language::Swift && tree.root_node().has_error() {
+        tree = swift::reparse(&mut parser, text, tree);
+    }
     let symbols = Finder::run(text, language, &query, &tree);
     (tree, symbols)
 }
@@ -310,7 +333,8 @@ impl<'a> Finder<'a> {
         found.dedup_by_key(|symbol| symbol.key);
         finder.complete_properties(&mut found);
         found.sort_by_key(|symbol| (symbol.range.start, usize::MAX - symbol.range.end));
-        finder.nest(found)
+        let symbols = finder.nest(found);
+        finder.with_blocks(tree, symbols)
     }
 
     fn search(&mut self, query: &Query, tree: &Tree) -> Vec<Found> {
@@ -708,7 +732,7 @@ impl<'a> Finder<'a> {
     }
 
     /// Qualifies the names, from outer to inner symbols.
-    fn nest(&self, found: Vec<Found>) -> Vec<Symbol> {
+    fn nest(&self, found: Vec<Found>) -> Vec<(Range<usize>, Symbol)> {
         struct Around {
             range: Range<usize>,
             kind: Kind,
@@ -785,15 +809,17 @@ impl<'a> Finder<'a> {
             let name = joined(&scope, &symbol.name);
             let depth = around.map_or(0, |around| around.depth);
             let lines = self.lines_of(symbol);
-            symbols.push(Symbol {
+            let symbol_here = Symbol {
                 kind,
                 start: lines.start,
                 end: lines.end,
                 depth,
                 signature: self.signature(symbol),
+                signature_range: self.signature_range(symbol),
                 is_declaration: self.is_declaration(symbol, kind),
                 name: name.clone(),
-            });
+            };
+            symbols.push((range.clone(), symbol_here));
             let scope = match symbol.kind {
                 // Members belong to the type, whatever the trait.
                 Kind::Impl => {
@@ -811,8 +837,106 @@ impl<'a> Finder<'a> {
                 depth: depth + usize::from(!symbol.is_file_scoped),
             });
         }
+        symbols
+    }
+
+    /// Adds the parts of long functions and sorts everything by line.
+    fn with_blocks(&self, tree: &Tree, listed: Vec<(Range<usize>, Symbol)>) -> Vec<Symbol> {
+        struct Around {
+            range: Range<usize>,
+            /// Blocks around it.
+            depth: usize,
+            blocks: Vec<Block>,
+        }
+        let is_long = |symbol: &Symbol| {
+            (symbol.kind.is_code() || symbol.kind.is_value())
+                && symbol.end + 1 - symbol.start >= blocks::LONG
+        };
+        let has_long = listed.iter().any(|(_, symbol)| is_long(symbol));
+        let mut symbols = Vec::with_capacity(listed.len());
+        let mut stack: Vec<Around> = Vec::new();
+        let ranges: Vec<Range<usize>> = if has_long {
+            listed.iter().map(|(range, _)| range.clone()).collect()
+        } else {
+            Vec::new()
+        };
+        for (index, (range, mut symbol)) in listed.into_iter().enumerate() {
+            if !has_long {
+                symbols.push(symbol);
+                continue;
+            }
+            while stack
+                .pop_if(|around| around.range.end <= range.start)
+                .is_some()
+            {}
+            let depth = stack.last().map_or(0, |around| {
+                let holds = |block: &&Block| {
+                    block.range.start <= range.start && range.end <= block.range.end
+                };
+                around.depth + around.blocks.iter().filter(holds).count()
+            });
+            symbol.depth += depth;
+            let mut found = Vec::new();
+            if is_long(&symbol) {
+                let nested = ranges[index + 1..].iter();
+                let nested = nested.take_while(|other| other.start < range.end);
+                let nested = nested.filter(|other| **other != range).cloned().collect();
+                found = blocks(
+                    tree.root_node(),
+                    self.text,
+                    range.clone(),
+                    &nested,
+                    symbol.kind.is_value(),
+                );
+            }
+            let scope = symbol.name.clone();
+            let inner_depth = symbol.depth + 1;
+            symbols.push(symbol);
+            found.sort_by_key(|block| (block.range.start, usize::MAX - block.range.end));
+            symbols.extend(found.iter().map(|block| Symbol {
+                kind: Kind::Block,
+                name: joined(&scope, &block.name),
+                start: block.lines.start,
+                end: block.lines.end,
+                depth: inner_depth + block.depth,
+                signature: block.label.clone(),
+                signature_range: block.range.clone(),
+                is_declaration: false,
+            }));
+            stack.push(Around {
+                range,
+                depth,
+                blocks: found,
+            });
+        }
         symbols.sort_by_key(|symbol| symbol.start);
         symbols
+    }
+
+    /// Where the signature stands in the text.
+    fn signature_range(&self, symbol: &Found) -> Range<usize> {
+        let mut start = symbol.range.start;
+        let end = symbol.body.unwrap_or(symbol.range.end);
+        // Annotations can be a part of the declaration.
+        let first = self.hidden.partition_point(|range| range.start < start);
+        for hidden in &self.hidden[first..] {
+            start += self.leading_space(start);
+            if hidden.start != start || hidden.end >= end {
+                break;
+            }
+            start = hidden.end;
+        }
+        start += self.leading_space(start);
+        let mut text = self.text.get(start..end).unwrap_or_default();
+        if symbol.has_long_value() {
+            text = text.lines().next().unwrap_or_default();
+        }
+        start..start + text.trim_end_matches(is_opening).len()
+    }
+
+    fn leading_space(&self, position: usize) -> usize {
+        let rest = &self.text[position..];
+        rest.len() - rest.trim_start().len()
     }
 
     fn is_declaration(&self, symbol: &Found, kind: Kind) -> bool {
@@ -926,12 +1050,11 @@ impl<'a> Finder<'a> {
             }
         }
         text += self.text.get(position..end).unwrap_or_default();
-        let is_long = matches!(symbol.kind, Kind::Macro | Kind::Type) || symbol.kind.is_value();
         let mut text = text.trim();
-        if is_long && symbol.body.is_none() {
+        if symbol.has_long_value() {
             text = text.lines().next().unwrap_or_default();
         }
-        let text = text.trim_end_matches(['{', ' ', '\\', '\r', '\n', '\t']);
+        let text = text.trim_end_matches(is_opening);
         // What follows is the value of a property.
         let text = match self.language {
             Language::Kotlin | Language::Swift if symbol.body.is_some() => {
@@ -955,6 +1078,19 @@ impl<'a> Finder<'a> {
     fn before_on_line(&self, position: usize) -> &'a str {
         &self.text[self.lines[self.line_of(position) - 1]..position]
     }
+}
+
+impl Found {
+    /// Its signature is only the first line.
+    fn has_long_value(&self) -> bool {
+        let is_long = matches!(self.kind, Kind::Macro | Kind::Type) || self.kind.is_value();
+        is_long && self.body.is_none()
+    }
+}
+
+/// What can stand between a signature and the body.
+fn is_opening(c: char) -> bool {
+    matches!(c, '{' | ' ' | '\\' | '\r' | '\n' | '\t')
 }
 
 struct Declared {

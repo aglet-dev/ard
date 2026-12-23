@@ -51,7 +51,8 @@ const PLANNED: [&str; 3] = ["batch", "pack", "mcp"];
           ard symbol FILE NAME       get one function or type whole, by its name\n  \
           ard read FILE -s 40 -e 80  read other lines, or files that are not source code\n\n\
         In a long source file, take the outline first, then only the symbols you need,\n\
-        instead of reading all of it.\n\n\
+        instead of reading all of it. Functions of 100 lines or more are listed with their\n\
+        larger parts, marked 'block', so that you can read one of these.\n\n\
         Output that was cut short ends with 'next:' and the command that prints more. If\n\
         you need more, run that command as it stands instead of raising the limits. With\n\
         --json, 'next' is an argument array.\n\n\
@@ -92,7 +93,14 @@ enum Command {
         Languages: Rust, Python, TypeScript, TSX, JavaScript, JSX, Go, C, C++, Java,\n\
         C#, Ruby, Kotlin and Swift, told by the file extension. Each line gives first\n\
         and last line, kind, qualified name and signature. Fields and local variables\n\
-        are not listed. A file with syntax errors is marked 'partial'.")]
+        are not listed.\n\n\
+        Under a function of 100 lines or more, lines marked 'block' show its larger\n\
+        parts, such as calls with a closure, conditions and loops. Read just the one you\n\
+        need with 'ard read FILE -s START -e END', or by its name with 'ard symbol'.\n\n\
+        'next:' lists the remaining symbols. If only a signature was cut, the outline is\n\
+        complete: 'full signature:' is there in case you need the rest of it.\n\n\
+        'partial: could not parse line 7' means that this line was not understood, and\n\
+        symbols can be missing or incomplete around it.")]
     Outline {
         /// Path of a source file
         file: PathBuf,
@@ -106,7 +114,8 @@ enum Command {
     #[command(after_help = "\
         NAME is a name such as 'open', or a qualified one such as 'Reader::open' or\n\
         'Reader.open'. '::open' is only the outermost one. If several symbols have the\n\
-        name, they are listed and the exit code is 3.")]
+        name, they are listed and the exit code is 3. If none has it, the parts of long\n\
+        functions that 'ard outline' marks 'block' are searched, such as 'LazyColumn'.")]
     Symbol {
         /// Path of a source file
         file: PathBuf,
