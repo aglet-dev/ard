@@ -150,20 +150,20 @@ fn text_output_has_the_documented_form() {
     assert_eq!(
         output(&["symbol", "a.rs", "Reader::open"]),
         "\
-a.rs | method Reader::open | lines 5-8 of 5-8 | utf-8 | not truncated
-   5 |     /// Opens it for reading.
-   6 |     fn open() {
-   7 |         read()
-   8 |     }
+a.rs:5-8 | method Reader::open
+5\t    /// Opens it for reading.
+6\t    fn open() {
+7\t        read()
+8\t    }
 "
     );
     assert_eq!(
-        output(&["symbol", "a.rs", "Reader.open", "--max-chars", "70"]),
+        output(&["symbol", "a.rs", "Reader.open", "--max-chars", "55"]),
         "\
-a.rs | method Reader::open | lines 5-6 of 5-8 | utf-8 | truncated
-   5 |     /// Opens it for reading.
-   6 |     fn open() {
-next: ard read a.rs -s 7 -e 8 --max-chars 70
+a.rs:5-6 of 5-8 | method Reader::open | truncated
+5\t    /// Opens it for reading.
+6\t    fn open() {
+next: ard read a.rs -s 7 -e 8 --max-chars 55
 "
     );
 }
@@ -238,9 +238,9 @@ fn several_matches_are_listed_and_can_be_selected() {
         text(&output.stderr),
         "\
 error: 'open' is the name of 3 symbols in 'a.rs'
-      5-8 |   method Reader::open | fn open()
-    12-14 |   method Writer::open | fn open()
-    19-19 | function open | fn open()
+5-8\t  method Reader::open | fn open()
+12-14\t  method Writer::open | fn open()
+19\tfunction open | fn open()
 select one: ard symbol a.rs open --line 5
 "
     );

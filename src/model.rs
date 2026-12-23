@@ -111,6 +111,14 @@ impl<T: Serialize> Envelope<T> {
         }
     }
 
+    /// Some parts of the result failed, and say so themselves.
+    pub fn partly_failed(command: &'static str, data: T) -> Self {
+        Self {
+            ok: false,
+            ..Self::success(command, data)
+        }
+    }
+
     /// `T` must hold strings, not `Path`s: a non-UTF-8 path cannot be
     /// serialized, so commands convert paths before they get here.
     pub fn to_json(&self) -> String {

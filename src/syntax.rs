@@ -124,7 +124,7 @@ impl Kind {
     }
 
     /// Code whose variables are local.
-    fn is_code(self) -> bool {
+    pub(crate) fn is_code(self) -> bool {
         matches!(
             self,
             Self::Constructor

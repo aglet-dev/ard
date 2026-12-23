@@ -11,8 +11,8 @@ use crate::errors::{Lines, Unparsed};
 use crate::language::Language;
 use crate::model::{Envelope, Error, ErrorCode};
 use crate::outline::{Entry, entries, push_entries};
-use crate::reader::{self, ReadData, Reading, Selection, encoding_note, header_path};
-use crate::reader::{plural, truncation_note};
+use crate::reader::{self, ReadData, Reading, Selection, encoding_cell, header_path};
+use crate::reader::{line_range, plural, truncation_note};
 use crate::resume::{command_line, json_args, outline_args, symbol_args};
 use crate::similar;
 use crate::syntax::{self, Kind, Symbol};
@@ -281,16 +281,18 @@ impl Extract {
     pub fn to_text(&self, path: &Path, limits: &Overrides) -> String {
         let (symbol, data) = (&self.symbol, &self.reading.data);
         let name = elide_middle(&symbol.name, MAX_HEADER_NAME);
-        let partial = self.unparsed.header_note();
+        let of = if data.end < symbol.end {
+            format!(" of {}-{}", symbol.start, symbol.end)
+        } else {
+            String::new()
+        };
         let mut out = format!(
-            "{} | {} {name} | lines {}-{} of {}-{} | {} | {partial}{}\n",
+            "{}:{}{of} | {} {name}{}{}{}\n",
             header_path(&data.path),
+            line_range(data.start, data.end),
             symbol.kind.name(),
-            data.start,
-            data.end,
-            symbol.start,
-            symbol.end,
-            encoding_note(&data.encoding, data.encoding_guessed, data.replacements),
+            encoding_cell(&data.encoding, data.encoding_guessed, data.replacements),
+            self.unparsed.header_note(),
             truncation_note(!self.reading.hidden.is_empty()),
         );
         self.reading.push_body(&mut out, path, limits);

@@ -230,33 +230,30 @@ fn a_small_change_is_printed_whole() {
     repo.write("src/a.rs", OLD);
     repo.write("b.txt", "one\n");
     repo.commit();
-    assert_eq!(
-        repo.diff(&[]),
-        "uncommitted changes | no changes | not truncated\n"
-    );
+    assert_eq!(repo.diff(&[]), "uncommitted changes | no changes\n");
     repo.write("src/a.rs", OLD.replace("        1\n", "        2\n"));
     repo.write("b.txt", "one\ntwo");
     repo.write("new file.txt", "x\n");
     let expected = "\
-uncommitted changes | 3 files, +3 -1 | not truncated
+uncommitted changes | 3 files, +3 -1
 b.txt | +1 -0
 @@
-   1 | one
-   2 + two
-     \\ no line break at the end of the file
+1\tone
+2+\ttwo
+\\ no line break at the end of the file
 src/a.rs | +1 -1
 @@ method Reader::open
-   6 | 
-   7 | impl Reader {
-   8 |     fn open(&self) -> usize {
-   9 -         1
-   9 +         2
-  10 |     }
-  11 | 
-  12 |     fn close(&self) {
+6\t
+7\timpl Reader {
+8\t    fn open(&self) -> usize {
+9-\t        1
+9+\t        2
+10\t    }
+11\t
+12\t    fn close(&self) {
 new file.txt | +1 -0 | new, untracked
 @@
-   1 + x
+1+\tx
 ";
     assert_eq!(repo.diff(&[]), expected);
     // Staged or not makes no difference.
@@ -283,7 +280,7 @@ fn a_large_change_gets_an_overview_with_what_changed_in_each_file() {
     repo.write("new.go", "package a\n\nfunc F() {}\n");
     let output = repo.diff(&["--max-chars", "400"]);
     let expected = "\
-uncommitted changes | files 1-4 of 4, +9 -11 without the 1 untracked | overview | not truncated
+uncommitted changes | files 1-4 of 4, +9 -11 without the 1 untracked | overview
        +8 -5 | a.rs | Reader::open, -obsolete, +Writer
        +0 -5 | gone.py | deleted | f, g
        +1 -1 | notes.md
@@ -328,12 +325,12 @@ fn one_function_shows_only_its_own_lines() {
     assert_eq!(
         repo.diff(&["a.rs", "open"]),
         "\
-a.rs | method Reader::open | +1 -1 | uncommitted changes | lines 1-4 of 4 | not truncated
+a.rs | method Reader::open | +1 -1 | uncommitted changes
 @@
-   9 |     fn open(&self) -> usize {
-   9 -         1
-  10 +         2
-  11 |     }
+9\t    fn open(&self) -> usize {
+9-\t        1
+10+\t        2
+11\t    }
 "
     );
     // Only in the old version, and only in the new one.
@@ -350,7 +347,7 @@ a.rs | method Reader::open | +1 -1 | uncommitted changes | lines 1-4 of 4 | not 
 
     assert_eq!(
         repo.diff(&["a.rs", "close"]),
-        "a.rs | method Reader::close | +0 -0 | uncommitted changes | not truncated\n"
+        "a.rs | method Reader::close | +0 -0 | uncommitted changes\n"
     );
     assert_eq!(
         repo.error(&["a.rs", "opn"], 1),
@@ -361,7 +358,7 @@ a.rs | method Reader::open | +1 -1 | uncommitted changes | lines 1-4 of 4 | not 
     assert_eq!(
         repo.diff(&["a.rs", "--stat"]),
         "\
-a.rs | +8 -5 | uncommitted changes | symbols 1-3 of 3 | not truncated
+a.rs | +8 -5 | uncommitted changes | symbols 1-3 of 3
        +1 -1 |          9-11 | method Reader::open
        +0 -3 |     old 17-19 | removed function obsolete
        +4 -0 |         22-22 | new struct Writer
@@ -614,7 +611,7 @@ fn conflicts_and_submodules_are_marked() {
     assert!(!repo.call("git", &["merge", "other"]).status.success());
     let output = repo.diff(&[]);
     assert!(output.contains("a.txt | +4 -0 | conflict\n"), "{output}");
-    assert!(output.contains("+ <<<<<<< HEAD\n"), "{output}");
+    assert!(output.contains("+\t<<<<<<< HEAD\n"), "{output}");
 }
 
 #[test]

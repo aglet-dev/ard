@@ -13,7 +13,7 @@ use common::{ard, directory, json_error, text};
 use shell::{CAPTURES, Capture, Captured, Entry, Sandbox, Shell, bash, collect, shells};
 
 /// How the header of a file named `t` with one line starts.
-const ENHANCED: &str = "t | lines 1-1 of 1 | ";
+const ENHANCED: &str = "t:1 of 1\n";
 
 fn entries_of(shell: &Shell) -> &'static [Entry] {
     if shell.is_bash() {
@@ -520,7 +520,7 @@ fn a_huge_line_is_cut_and_the_suggested_commands_give_the_rest() {
         lines.next().unwrap();
         let body = lines.next().unwrap();
         assert!(body.chars().count() < 12_000);
-        let shown = body.strip_prefix("   1 | ").unwrap();
+        let shown = body.strip_prefix("1\t").unwrap();
         read += shown
             .rsplit_once("... [truncated ")
             .map_or(shown, |(text, _)| text);
@@ -547,10 +547,10 @@ fn enhanced_calls_print_numbered_lines_of_the_range() {
         let lines = result
             .stdout
             .lines()
-            .filter_map(|line| line.split_once(" | line "));
+            .filter_map(|line| line.split_once("\tline "));
         lines
             .map(|(number, text)| {
-                assert_eq!(number.trim(), text);
+                assert_eq!(number, text);
                 text.parse().unwrap()
             })
             .collect()
@@ -595,7 +595,7 @@ fn enhanced_calls_print_numbered_lines_of_the_range() {
         Capture::Merged,
         "head -n 1 f && tail -n 1 f",
     );
-    assert_eq!(result.stdout.matches(" of 5000 | ").count(), 2);
+    assert_eq!(result.stdout.matches(" of 5000\n").count(), 2);
 }
 
 #[test]
@@ -619,7 +619,7 @@ fn nothing_is_written() {
     for entry in [Entry::Exec, Entry::BashEnv] {
         let result = sandbox.run(Some(entry), Capture::TwoPipes, script);
         assert_eq!(result.stderr, "");
-        assert!(result.stdout.contains("t | lines 1-30 of 30"));
+        assert!(result.stdout.contains("t:1-30 of 30\n"));
     }
     assert!(snapshot(&sandbox.root) == before);
 }
@@ -790,10 +790,7 @@ fn bash_env_leaves_no_trace_in_the_shell() {
     let script = "echo $MINE; case $- in *f*) echo kept;; esac; cat t; case $PATH in *\"shims:/mine:\"*) echo path;; esac";
     for entry in [Entry::Exec, Entry::BashEnv] {
         let result = sandbox.run(Some(entry), Capture::TwoPipes, script);
-        assert!(
-            result.stdout.starts_with("yes\nkept\nt | lines"),
-            "{result:?}"
-        );
+        assert!(result.stdout.starts_with("yes\nkept\nt:1"), "{result:?}");
         assert!(result.stdout.ends_with("\npath\n"), "{result:?}");
         assert_eq!(result.stderr, "mine\n");
     }
@@ -834,7 +831,7 @@ fn env_prints_commands_that_a_shell_can_evaluate() {
             Capture::TwoPipes,
         );
         assert_eq!(result.stderr, "", "{shell:?}");
-        let expected = format!("{ENHANCED}0 remaining | utf-8 | not truncated\n   1 | x\nx\n");
+        let expected = format!("{ENHANCED}1\tx\nx\n");
         assert_eq!(result.stdout, expected, "{shell:?}");
     }
 }
@@ -1078,10 +1075,7 @@ fn native_programs_use_the_shims_too() {
             assert_eq!(with, run(None, capture, script), "{capture:?} {script}");
         }
         let result = run(Some(Entry::Exec), capture, "cat one");
-        assert!(
-            result.stdout.starts_with("one | lines 1-1 of 1"),
-            "{result:?}"
-        );
+        assert!(result.stdout.starts_with("one:1 of 1\n"), "{result:?}");
         let result = run(Some(Entry::Exec), capture, "grep foo long");
         assert!(
             result.stdout.contains("[truncated 3700 chars]"),
@@ -1104,4 +1098,23 @@ fn native_programs_use_the_shims_too() {
     tail.kill().unwrap();
     assert_eq!(output.read(&mut start).unwrap(), 0);
     tail.wait().unwrap();
+}
+
+/// Git Bash rewrites arguments that look like its own paths, as these do.
+#[test]
+fn places_with_absolute_paths_work_in_every_shell() {
+    let sandbox = Sandbox::new("places");
+    fill(&sandbox);
+    for script in [
+        "ard read \"$PWD/t:2-3,30\" a:1",
+        "ard \"$PWD/t:2-3,30-\" \"$PWD/a:1-1\"",
+    ] {
+        let result = sandbox.run(Some(Entry::Exec), Capture::Merged, script);
+        assert_eq!(result.code, Some(0), "{result:?}");
+        let lines: Vec<&str> = result.stdout.lines().collect();
+        assert!(lines[0].ends_with(" | 2 ranges of 30 lines"), "{result:?}");
+        let expected = ["2\tline 2 foo", "3\tline 3 foo", "--", "30\tline 30 foo"];
+        assert_eq!(lines[1..5], expected);
+        assert_eq!(lines[6], "1\tfoo");
+    }
 }
