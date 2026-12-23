@@ -116,11 +116,15 @@ impl Outlines {
             Op::Removed => (&self.old, &self.new, row.old),
             Op::Context | Op::Added => (&self.new, &self.old, row.new),
         };
-        let innermost = version.at(line)?;
+        let mut innermost = version.at(line)?;
+        while is_part(&version.symbols[innermost]) {
+            innermost = version.parents[innermost]?;
+        }
         let mut owner = innermost;
         let mut next = Some(innermost);
         while let Some(index) = next {
-            if !other.names.contains(&version.symbols[index].name) {
+            let symbol = &version.symbols[index];
+            if !is_part(symbol) && !other.names.contains(&symbol.name) {
                 owner = index;
             }
             next = version.parents[index];
@@ -259,6 +263,12 @@ impl Outlines {
             })
         })
     }
+}
+
+/// A piece of a long function. It is found by name, but the function is what
+/// counts as changed.
+pub fn is_part(symbol: &Symbol) -> bool {
+    symbol.kind.name() == "block"
 }
 
 /// Whether the symbols of a file at this path can be told.

@@ -114,11 +114,23 @@ pub struct Resolved {
     pub revisions: Vec<OsString>,
     /// Whether file names have to follow a `--`.
     pub needs_separator: bool,
+    /// Whether one more revision could follow, so that a file may look like one.
+    takes_revisions: bool,
     /// The file or directory as it was given.
     pub file: Option<PathBuf>,
     pub name: Option<String>,
     /// How to give revisions here, if a file name may have been meant as one.
     pub revision_hint: &'static str,
+}
+
+impl Resolved {
+    /// Whether a command with this file needs a `--` before it.
+    pub fn is_like_revision(&self, file: &Path) -> Result<bool, Error> {
+        match &self.source {
+            Source::Git(git) if self.takes_revisions => Ok(git.sides(file.as_os_str())? > 0),
+            _ => Ok(false),
+        }
+    }
 }
 
 impl Request {
@@ -173,6 +185,7 @@ impl Request {
             options,
             revisions: Vec::new(),
             needs_separator: false,
+            takes_revisions: false,
             file,
             name,
             revision_hint: "give revisions of jj with -r, or with --from and --to",
@@ -255,7 +268,8 @@ impl Request {
             places,
             title,
             options,
-            needs_separator: !revisions.is_empty() || !self.operands.is_empty(),
+            needs_separator: !self.operands.is_empty(),
+            takes_revisions: !is_range && revisions.len() < 2,
             revisions,
             file,
             name,
@@ -274,6 +288,11 @@ fn file_and_name<'a>(
     let mut args = args;
     let file = args.next().map(PathBuf::from);
     let name = args.next().map(|name| name.to_string_lossy().into_owned());
+    if let Some(name) = &name
+        && name.starts_with("--")
+    {
+        return Err(usage(format!("put '{name}' before the '--'")));
+    }
     match args.next() {
         None => Ok((file, name)),
         Some(extra) => Err(usage(format!(

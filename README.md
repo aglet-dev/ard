@@ -223,15 +223,15 @@ v0.2.0 to v0.3.0 | files 1-23 of 23, +2287 -262 | overview | not truncated
       +11 -1 | src/language.rs | Language, Language::ALL, Language::of, Language::name, Language::definition
        +4 -3 | src/symbol.rs | without_secondary
 ...
-one file: ard diff v0.2.0 v0.3.0 -- src/encoding.rs
-one symbol: ard diff v0.2.0 v0.3.0 -- src/encoding.rs decode
+one file: ard diff v0.2.0 v0.3.0 src/encoding.rs
+one symbol: ard diff v0.2.0 v0.3.0 src/encoding.rs decode
 ```
 
 `+` marks a symbol that is new, `-` one that is gone. From there, ask for one file,
 or for one function or type in it:
 
 ```console
-$ ard diff v0.2.0 v0.3.0 -- src/symbol.rs without_secondary
+$ ard diff v0.2.0 v0.3.0 src/symbol.rs without_secondary
 src/symbol.rs | function without_secondary | +4 -3 | v0.2.0 to v0.3.0 | lines 1-14 of 14 | not truncated
 @@
  228 - /// Leaves out what only goes along with another match: the impl blocks and the
@@ -277,6 +277,8 @@ The number before `+` and `|` is that of the line in the new file, the one befor
   takes jj 0.41 or newer. jj still stores the snapshot itself as unused objects, until
   `jj util gc` removes them. After a commit made with git, jj wants to take that in
   first: `ard diff -r` then asks you to run `jj status` once.
+- A name that is both a revision and a file is not guessed: put `--` before the file,
+  as in `ard diff -- docs`.
 - Files come from git or jj, with their rules for renames, line endings, filters and
   binary files. Settings such as `diff.external` or `diff.noprefix` have no effect.
 - A renamed file is found by either name. A new permission, a symbolic link, a

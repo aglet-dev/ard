@@ -22,7 +22,7 @@ use serde::Serialize;
 use self::git::{MODE_SUBMODULE, exists};
 use self::lines::{Hunk, LongLines, Selected};
 use self::patch::{FilePatch, Op};
-use self::touched::{Fate, Outlines, Touched, is_source};
+use self::touched::{Fate, Outlines, Touched, is_part, is_source};
 use self::vcs::{Change, Resolved, Status, WHOLE_FILE, failure, usage};
 use crate::budget::{Budget, elide_middle};
 use crate::config::{Config, Overrides};
@@ -598,6 +598,7 @@ impl Differ<'_> {
             options: Vec::new(),
         };
         if let Some((file, name)) = &example {
+            diff.needs_separator |= self.resolved.is_like_revision(file)?;
             diff.hints.push(hint("one file", file, None));
             if name.is_some() {
                 diff.hints.push(hint("one symbol", file, name.clone()));
@@ -822,7 +823,10 @@ impl Differ<'_> {
         };
         let language = Language::supported(&change.path)?;
         let wanted = Name::new(name, language);
-        let names = outlines.names(|symbol| wanted.matches(&symbol.name));
+        let mut names = outlines.names(|symbol| !is_part(symbol) && wanted.matches(&symbol.name));
+        if names.is_empty() {
+            names = outlines.names(|symbol| wanted.matches(&symbol.name));
+        }
         // The constructor of a class goes along with the class.
         let outermost = names.iter().filter(|name| {
             !names
@@ -853,7 +857,7 @@ impl Differ<'_> {
         };
         if names.is_empty() {
             let (touched, _) = outlines.touched(patch);
-            let all = outlines.names(|_| true);
+            let all = outlines.names(|symbol| !is_part(symbol));
             let touched = touched.iter().map(|symbol| symbol.name.as_str());
             let mut similar = similar::closest_names(wanted.last(), touched, MAX_SUGGESTIONS);
             for name in similar::closest_names(wanted.last(), all, MAX_SUGGESTIONS) {

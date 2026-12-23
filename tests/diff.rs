@@ -637,7 +637,7 @@ fn revisions_are_given_as_git_takes_them() {
     // Later commands compare the same.
     let output = repo.diff(&["one", "HEAD", "--stat"]);
     assert!(
-        output.ends_with("one file: ard diff one HEAD -- a.txt\n"),
+        output.ends_with("one file: ard diff one HEAD a.txt\n"),
         "{output}"
     );
 
@@ -646,6 +646,12 @@ fn revisions_are_given_as_git_takes_them() {
     let message = repo.error(&["one"], 2);
     assert!(message.contains("use 'ard diff -- one'"), "{message}");
     assert_eq!(change(&["--", "one"]).2, "+x");
+    repo.run("git", &["tag", "a.txt"]);
+    let output = repo.diff(&["--stat"]);
+    assert!(output.contains("one file: ard diff -- a.txt\n"), "{output}");
+    repo.run("git", &["tag", "--delete", "a.txt"]);
+    let message = repo.error(&["--", "a.txt", "--stat"], 2);
+    assert_eq!(message, "error: put '--stat' before the '--'\n");
     assert_eq!(change(&["refs/tags/one", "HEAD"]).2, "-1 +2");
 
     let message = repo.error(&["nope"], 2);
