@@ -33,6 +33,7 @@ fn help_tells_an_agent_which_command_to_use() {
         "ard outline FILE",
         "ard symbol FILE NAME",
         "ard read FILE -s 40 -e 80",
+        "marked 'block'",
         "'next:'",
         "Exit codes: 0",
     ] {

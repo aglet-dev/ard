@@ -1,9 +1,11 @@
 //! Commands that continue truncated output.
 
 use std::ffi::{OsStr, OsString};
+use std::num::NonZeroUsize;
 use std::path::Path;
 
 use crate::config::Overrides;
+use crate::errors::Lines;
 
 /// Where hidden text starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,6 +16,9 @@ pub enum Resume {
     Column { line: usize, col: usize },
     /// In an outline, after this many symbols.
     Symbols { skip: usize },
+    /// At a signature that was cut. `width` is set if its lines are longer than
+    /// the line limit.
+    Signature { lines: Lines, width: Option<usize> },
 }
 
 impl Resume {
@@ -21,7 +26,7 @@ impl Resume {
     /// repeated; those from the environment still apply by themselves.
     pub fn args(&self, path: &Path, limits: &Overrides) -> Vec<OsString> {
         let mut args = match self {
-            Self::Line { .. } | Self::Column { .. } => read_args(path),
+            Self::Line { .. } | Self::Column { .. } | Self::Signature { .. } => read_args(path),
             Self::Symbols { .. } => outline_args(path),
         };
         let mut option = |name: &str, value: usize| {
@@ -36,6 +41,12 @@ impl Resume {
                     option("-e", end);
                 }
                 max_line_len = limits.max_line_len;
+            }
+            Self::Signature { lines, width } => {
+                option("-s", lines.start);
+                option("-e", lines.end);
+                let width = width.and_then(NonZeroUsize::new);
+                max_line_len = width.or(limits.max_line_len);
             }
             Self::Column { line, col } => {
                 option("-s", line);

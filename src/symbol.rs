@@ -7,6 +7,7 @@ use serde::Serialize;
 
 use crate::budget::{Budget, elide_middle};
 use crate::config::{Config, Overrides};
+use crate::errors::{Lines, Unparsed};
 use crate::language::Language;
 use crate::model::{Envelope, Error, ErrorCode};
 use crate::outline::{Entry, entries, push_entries};
@@ -25,8 +26,12 @@ const MAX_DECLARATIONS: usize = 5;
 #[derive(Debug, Serialize)]
 pub struct SymbolData {
     pub language: &'static str,
-    /// The file has syntax errors, so other symbols may be missing.
+    /// The grammar did not understand all of the file, so other symbols may be
+    /// missing.
     pub partial: bool,
+    /// Where that is, up to 20 places.
+    pub unparsed: Vec<Lines>,
+    pub more_unparsed: usize,
     pub symbol: Position,
     /// Where else the symbol is declared without its body.
     pub declarations: Vec<Lines>,
@@ -42,16 +47,10 @@ pub struct Position {
     pub end: usize,
 }
 
-#[derive(Debug, Serialize)]
-pub struct Lines {
-    pub start: usize,
-    pub end: usize,
-}
-
 #[derive(Debug)]
 pub struct Extract {
     language: Language,
-    is_partial: bool,
+    unparsed: Unparsed,
     symbol: Position,
     declarations: Vec<Lines>,
     reading: Reading,
@@ -62,6 +61,8 @@ pub struct Extract {
 pub struct Choices {
     pub path: String,
     pub partial: bool,
+    pub unparsed: Vec<Lines>,
+    pub more_unparsed: usize,
     /// Symbols that have the name. `--line` tells them apart.
     pub candidates: Vec<Entry>,
     /// Similar names, if none has it.
@@ -74,7 +75,7 @@ pub struct Choices {
 pub struct NotFound {
     pub error: Error,
     /// `None` if the file could not be searched.
-    pub choices: Option<Choices>,
+    pub choices: Option<Box<Choices>>,
 }
 
 impl From<Error> for NotFound {
@@ -95,28 +96,44 @@ pub fn symbol(
 ) -> Result<Extract, NotFound> {
     let source = syntax::parse(path)?;
     let query = Name::new(name, source.language);
-    let matches: Vec<&Symbol> = source
+    let mut matches: Vec<&Symbol> = source
         .symbols
         .iter()
-        .filter(|symbol| query.matches(&symbol.name))
+        .filter(|symbol| symbol.kind != Kind::Block && query.matches(&symbol.name))
         .collect();
+    let holds = |symbol: &&Symbol| line.is_none_or(|line| symbol.holds(line));
+    if !matches.iter().any(holds) {
+        // The parts of long functions, which the outline lists as well.
+        let blocks = source.symbols.iter();
+        let blocks = blocks.filter(|symbol| symbol.kind == Kind::Block);
+        matches.extend(blocks.filter(|block| query.matches(&block.name)));
+    }
     let choices = |candidates: &[&Symbol], suggestions: Vec<String>| {
-        let shown = entries(candidates.iter().copied(), &mut Budget::new(config));
-        Some(Choices {
+        let shown = entries(
+            candidates.iter().copied(),
+            &source.text,
+            &mut Budget::new(config),
+        );
+        Some(Box::new(Choices {
             path: path.to_string_lossy().into_owned(),
-            partial: source.is_partial,
+            partial: !source.unparsed.is_empty(),
+            unparsed: source.unparsed.lines.clone(),
+            more_unparsed: source.unparsed.more,
             left_out: candidates.len() - shown.len(),
             candidates: shown,
             suggestions,
-        })
+        }))
     };
     let shown_path = path.display();
     if matches.is_empty() {
-        let names = source.symbols.iter().map(|symbol| symbol.name.as_str());
+        let names = source.symbols.iter();
+        let names = names.filter(|symbol| symbol.kind != Kind::Block);
+        let names = names.map(|symbol| symbol.name.as_str());
         let similar = similar::closest_names(query.last(), names, MAX_SUGGESTIONS);
         let mut message = format!("no symbol '{name}' in '{shown_path}'");
-        if source.is_partial {
-            message += ", which has syntax errors that can hide symbols";
+        if !source.unparsed.is_empty() {
+            let lines = source.unparsed.describe();
+            message += &format!(", but {lines} could not be parsed, which can hide symbols");
         }
         return Err(NotFound {
             error: Error::new(ErrorCode::NotFound, message),
@@ -160,7 +177,7 @@ pub fn symbol(
     });
     Ok(Extract {
         language: source.language,
-        is_partial: source.is_partial,
+        unparsed: source.unparsed.clone(),
         declarations: declarations
             .map(|other| Lines {
                 start: other.start,
@@ -214,9 +231,7 @@ impl Name {
 
 /// The smallest symbols that hold the line.
 fn innermost<'a>(matches: &[&'a Symbol], line: usize) -> Vec<&'a Symbol> {
-    let holding = matches
-        .iter()
-        .filter(|symbol| (symbol.start..=symbol.end).contains(&line));
+    let holding = matches.iter().filter(|symbol| symbol.holds(line));
     let length = |symbol: &&Symbol| symbol.end - symbol.start;
     let smallest = holding.clone().map(&length).min();
     holding
@@ -248,11 +263,7 @@ impl Extract {
     pub fn to_text(&self, path: &Path, limits: &Overrides) -> String {
         let (symbol, data) = (&self.symbol, &self.reading.data);
         let name = elide_middle(&symbol.name, MAX_HEADER_NAME);
-        let partial = if self.is_partial {
-            "partial: syntax errors | "
-        } else {
-            ""
-        };
+        let partial = self.unparsed.header_note();
         let mut out = format!(
             "{} | {} {name} | lines {}-{} of {}-{} | {} | {partial}{}\n",
             header_path(&data.path),
@@ -284,7 +295,9 @@ impl Extract {
         let next = next.map(|next| next.args(path, limits));
         let data = SymbolData {
             language: self.language.name(),
-            partial: self.is_partial,
+            partial: !self.unparsed.is_empty(),
+            unparsed: self.unparsed.lines,
+            more_unparsed: self.unparsed.more,
             symbol: self.symbol,
             declarations: self.declarations,
             text: self.reading.data,
