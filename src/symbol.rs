@@ -96,18 +96,7 @@ pub fn symbol(
 ) -> Result<Extract, NotFound> {
     let source = syntax::parse(path)?;
     let query = Name::new(name, source.language);
-    let mut matches: Vec<&Symbol> = source
-        .symbols
-        .iter()
-        .filter(|symbol| symbol.kind != Kind::Block && query.matches(&symbol.name))
-        .collect();
-    let holds = |symbol: &&Symbol| line.is_none_or(|line| symbol.holds(line));
-    if !matches.iter().any(holds) {
-        // The parts of long functions, which the outline lists as well.
-        let blocks = source.symbols.iter();
-        let blocks = blocks.filter(|symbol| symbol.kind == Kind::Block);
-        matches.extend(blocks.filter(|block| query.matches(&block.name)));
-    }
+    let Found { matches, selected } = find(&source.symbols, &query, line);
     let choices = |candidates: &[&Symbol], suggestions: Vec<String>| {
         let shown = entries(
             candidates.iter().copied(),
@@ -140,10 +129,6 @@ pub fn symbol(
             choices: choices(&[], similar.into_iter().map(str::to_owned).collect()),
         });
     }
-    let selected = match line {
-        Some(line) => innermost(&matches, line),
-        None => without_secondary(&matches),
-    };
     let (Some(first), Some(last)) = (selected.first(), selected.last()) else {
         let line = line.unwrap_or_default();
         return Err(NotFound {
@@ -194,15 +179,46 @@ pub fn symbol(
     })
 }
 
+/// The symbols that go by a name.
+#[derive(Debug)]
+pub struct Found<'a> {
+    /// All that have the name.
+    pub matches: Vec<&'a Symbol>,
+    /// Those that can be meant. More than one if the name is ambiguous.
+    pub selected: Vec<&'a Symbol>,
+}
+
+/// Looks among the symbols of one file. `line` selects the innermost symbol
+/// with the name that holds the line.
+pub fn find<'a>(symbols: &'a [Symbol], query: &Name, line: Option<usize>) -> Found<'a> {
+    let mut matches: Vec<&Symbol> = symbols
+        .iter()
+        .filter(|symbol| symbol.kind != Kind::Block && query.matches(&symbol.name))
+        .collect();
+    let holds = |symbol: &&Symbol| line.is_none_or(|line| symbol.holds(line));
+    if !matches.iter().any(holds) {
+        // The parts of long functions, which the outline lists as well.
+        let blocks = symbols.iter();
+        let blocks = blocks.filter(|symbol| symbol.kind == Kind::Block);
+        matches.extend(blocks.filter(|block| query.matches(&block.name)));
+    }
+    let selected = match line {
+        Some(line) => innermost(&matches, line),
+        None => without_secondary(&matches),
+    };
+    Found { matches, selected }
+}
+
 /// A name to look for, with `.` between its parts.
-pub(crate) struct Name {
+#[derive(Debug)]
+pub struct Name {
     text: String,
     /// Given as `::open`: nothing may stand before it.
     is_absolute: bool,
 }
 
 impl Name {
-    pub(crate) fn new(name: &str, language: Language) -> Self {
+    pub fn new(name: &str, language: Language) -> Self {
         let mut text = name.trim().replace("::", ".");
         if language == Language::Ruby {
             // As in `Reader#open`.
@@ -215,7 +231,8 @@ impl Name {
         }
     }
 
-    pub(crate) fn matches(&self, name: &str) -> bool {
+    /// Whether a symbol of this qualified name is meant.
+    pub fn matches(&self, name: &str) -> bool {
         let name = name.replace("::", ".");
         let before = name.strip_suffix(self.text.as_str());
         !self.text.is_empty()
@@ -224,7 +241,8 @@ impl Name {
             })
     }
 
-    pub(crate) fn last(&self) -> &str {
+    /// The part after the last `.`.
+    pub fn last(&self) -> &str {
         self.text.rsplit('.').next().unwrap_or_default()
     }
 }

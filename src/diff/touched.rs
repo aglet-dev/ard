@@ -50,7 +50,9 @@ struct Version {
 
 impl Version {
     fn parse(path: &Path, text: &str) -> Option<Self> {
-        let (symbols, is_partial) = syntax::parse_text(path, text).ok()?;
+        let parsed = syntax::parse_text(path, text).ok()?;
+        let is_partial = parsed.has_errors();
+        let symbols = parsed.symbols;
         let last = symbols.iter().map(|symbol| symbol.end).max();
         let mut by_line = vec![None; last.unwrap_or_default()];
         let mut around: Vec<usize> = Vec::new();
