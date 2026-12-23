@@ -1,0 +1,98 @@
+16-16 variable log
+18-19 variable maximumAge
+22-23 variable openedScreens
+25-27 property isPad
+29-29 type Completion
+31-50 enum TideError
+  38-45 property TideError::errorDescription
+  47-49 method TideError::==
+52-66 enum Level
+  59-59 const Level::usual
+  61-61 property Level::symbolName
+  63-65 method Level::toggle
+68-78 enum Expression
+  72-77 method Expression::evaluate
+80-91 struct Tide
+  87-90 enum Tide::CodingKeys
+93-162 struct Station
+  98-104 const Station::formatter
+  108-108 property Station::isEmpty
+  110-115 property Station::title
+  117-123 property Station::visits
+  125-129 constructor Station::init
+  131-138 constructor Station::init
+  140-142 indexer Station::subscript
+  144-147 indexer Station::subscript
+  149-157 method Station::next
+    153-155 function Station::next::fits
+  159-161 method Station::describe
+164-176 protocol TideService
+  166-166 type TideService::Page
+  168-168 property TideService::baseURL
+  169-170 property TideService::token
+  172-172 constructor TideService::init
+  174-174 method TideService::stations
+  175-175 method TideService::tides
+178-182 extension TideService
+  179-181 method TideService::firstPage
+184-234 class HTTPTideService
+  189-193 property HTTPTideService::decoder
+  195-198 constructor HTTPTideService::init
+  200-203 constructor HTTPTideService::init
+  205-207 destructor HTTPTideService::deinit
+  209-212 method HTTPTideService::stations
+  214-216 method HTTPTideService::tides
+  218-233 method HTTPTideService::load
+236-258 actor TideCache
+  238-238 const TideCache::shared
+  240-244 struct TideCache::Entry
+    243-243 property TideCache::Entry::isFresh
+  248-251 method TideCache::tides
+  253-255 method TideCache::store
+  257-257 property TideCache::name
+260-302 class StationsModel
+  268-272 property StationsModel::visible
+  274-276 constructor StationsModel::init
+  278-289 method StationsModel::reload
+  291-301 method StationsModel::refreshLater
+304-330 class StationsPublisher
+  310-313 property StationsPublisher::names
+  315-318 property StationsPublisher::queue
+  323-327 method StationsPublisher::observe
+  329-329 method StationsPublisher::make
+332-378 struct StationsView
+  338-340 constructor StationsView::init
+  342-365 property StationsView::body
+  367-377 property StationsView::toolbar
+380-403 struct StationRow
+  384-394 property StationRow::body
+  396-402 property StationRow::nextTide
+405-425 struct TideList
+  408-415 property TideList::body
+  417-424 method TideList::row
+427-435 struct Card
+  430-434 property Card::body
+437-441 struct CardModifier
+  438-440 method CardModifier::body
+443-448 extension View
+  444-447 method View::card
+450-452 extension Station
+  451-451 method Station::<
+454-458 extension Array
+  455-457 property Array::highest
+460-462 extension Notification::Name
+  461-461 const Notification::Name::tidesDidChange
+465-478 extension HTTPTideService
+  466-468 method HTTPTideService::urlSession
+  470-477 method HTTPTideService::urlSession
+482-485 function ~~
+487-489 function default
+491-493 macro tideURL
+495-504 struct TidesApp
+  499-503 property TidesApp::body
+507-518 class FakeService
+  511-511 constructor FakeService::init
+  513-515 method FakeService::stations
+  517-517 method FakeService::tides
+524-529 struct StationRow_Previews
+  525-528 property StationRow_Previews::previews

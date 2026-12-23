@@ -89,10 +89,10 @@ enum Command {
 
     /// List the symbols of a source file
     #[command(after_help = "\
-        Languages: Rust, Python, TypeScript, TSX, JavaScript, JSX, Go, C, C++, Java, C#\n\
-        and Ruby, told by the file extension. Each line gives first and last line, kind,\n\
-        qualified name and signature. Fields and local variables are not listed. A file\n\
-        with syntax errors is marked 'partial'.")]
+        Languages: Rust, Python, TypeScript, TSX, JavaScript, JSX, Go, C, C++, Java,\n\
+        C#, Ruby, Kotlin and Swift, told by the file extension. Each line gives first\n\
+        and last line, kind, qualified name and signature. Fields and local variables\n\
+        are not listed. A file with syntax errors is marked 'partial'.")]
     Outline {
         /// Path of a source file
         file: PathBuf,

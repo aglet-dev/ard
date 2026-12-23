@@ -56,7 +56,7 @@ fn listed(json: &Value) -> Vec<String> {
 #[test]
 fn every_language_agrees_with_its_annotated_sample() {
     let samples = samples();
-    assert_eq!(samples.len(), 12);
+    assert_eq!(samples.len(), 14);
     for (path, expected) in samples {
         let file = path.to_str().unwrap();
         let json = run(Path::new("."), &["outline", file, "--max-chars", "1000000"]);
@@ -270,6 +270,8 @@ fn syntax_errors_leave_the_other_symbols() {
             "1-1 class A",
         ),
         ("a.rb", "def a\nend\ndef (\n", "1-2 function a"),
+        ("a.kt", "fun a() {}\nfun b( {\n", "1-1 function a"),
+        ("a.swift", "func a() {}\nfunc b( {\n", "1-1 function a"),
     ];
     for (name, source, expected) in cases {
         let json = outline_of(name, source);
@@ -290,7 +292,9 @@ fn damaged_files_keep_most_of_their_symbols() {
         let half = source.floor_char_boundary(source.len() / 2);
         let bracket = half + source[half..].find(')').unwrap();
         let unclosed = source[..bracket].to_owned() + &source[bracket + 1..];
-        for damaged in [&source[..half], &source[half..], &unclosed] {
+        // Text that starts inside of a string would be read inside out.
+        let line = half + source[half..].find('\n').unwrap();
+        for damaged in [&source[..half], &source[line..], &unclosed] {
             fs::write(dir.join(name), damaged).unwrap();
             let json = run(&dir, &["outline", name]);
             let found = json["data"]["total_symbols"].as_u64().unwrap() as usize;
@@ -362,6 +366,76 @@ fn a_header_is_read_as_the_language_it_is_in() {
     let cpp = outline_of("a.h", "namespace io {\nclass Reader { void open(); };\n}\n");
     assert_eq!(cpp["data"]["language"], "cpp");
     assert_eq!(listed(&cpp)[2], "2-2 method io::Reader::open");
+}
+
+#[test]
+fn a_property_is_listed_unless_it_only_stores_a_short_value() {
+    let kotlin = "\
+class A {
+    val a = 1
+    val b: Int get() = 1
+    var c = 1
+        private set
+    var d = 1 // Its setter is code.
+
+        // And stands alone.
+        private set(value) { field = value }
+    val e by lazy { 1 }
+    val f: () -> Unit = {}
+    val g = compute(
+        1,
+    )
+    val h = object : B { val i get() = 1 }
+        // Not the getter of i.
+        get() = field
+}
+interface B { val a: Int }
+object C {
+    val a = 1
+    var b = 1
+}
+";
+    assert_eq!(
+        listed(&outline_of("a.kt", kotlin)),
+        [
+            "1-18 class A",
+            "3-3 property A::b",
+            "6-9 property A::d",
+            "10-10 property A::e",
+            "12-14 property A::g",
+            "15-17 property A::h",
+            "15-15 property A::h::i",
+            "19-19 interface B",
+            "19-19 property B::a",
+            "20-23 object C",
+            "21-21 const C::a",
+        ]
+    );
+    let swift = "\
+struct A: View {
+    @State private var a = 0
+    let b: () -> Void = {}
+    var c = 0 { didSet { save() } }
+    @Environment(\\.dismiss)
+    private var d
+    let e = Font.system(
+        size: 1
+    )
+    static let f = 1
+    static var g = 1
+    var body: some View { Text(\"\") }
+}
+";
+    assert_eq!(
+        listed(&outline_of("a.swift", swift)),
+        [
+            "1-13 struct A",
+            "4-4 property A::c",
+            "7-9 property A::e",
+            "10-10 const A::f",
+            "12-12 property A::body",
+        ]
+    );
 }
 
 #[test]

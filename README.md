@@ -130,20 +130,27 @@ src/budget.rs | method ClippedLine::fmt | lines 18-24 of 18-24 | utf-8 | not tru
   24 |     }
 ```
 
-- Languages: Rust, Python, TypeScript, TSX, JavaScript, JSX, Go, C, C++, Java, C#
-  and Ruby, recognized by the file extension. Any other file is an
+- Languages: Rust, Python, TypeScript, TSX, JavaScript, JSX, Go, C, C++, Java, C#,
+  Ruby, Kotlin and Swift, recognized by the file extension. Any other file is an
   `unsupported_language` error, and can be read with `ard read`.
 - A symbol starts with the decorators, attributes and doc comments directly
   above it. In Go, C, C++, Python and Ruby, that is any comment directly above.
 - Fields, enum members, imports and local variables are not listed.
+- In Kotlin and Swift, a property counts as a field if it only stores a value that
+  fits on one line. Listed are those with a getter, a computed value or observers,
+  with a closure or several lines as their value, and those that a protocol, an
+  interface or an abstract class asks for. SwiftUI's `body` is listed, and
+  `@State private var count = 0` is not.
+- A Kotlin extension is qualified by the type it extends: `fun Hike.toEntity()` is
+  `Hike::toEntity`. Members of an unnamed companion object are in `Companion`.
 - Names are qualified with `::` in every language. `symbol` takes any end of a
   qualified name, with `::` or `.`: `fmt`, `ClippedLine::fmt` or
   `ClippedLine.fmt`. `::fmt` is only the outermost one.
 - If several symbols have the name, they are listed and the exit code is 3.
   `--line N` picks the innermost one that holds line N. If none has it, the exit
   code is 1, and up to five similar names are given.
-- A type wins over its constructors and `impl` blocks, and a definition over its
-  declarations, whose lines are given below it.
+- A type wins over its constructors, `impl` blocks and Swift extensions, and a
+  definition over its declarations, whose lines are given below it.
 - A file with syntax errors is marked `partial`: what could be recognized is
   listed. C code that hides syntax in macros often has this mark.
 - Files over 10 MB are refused.

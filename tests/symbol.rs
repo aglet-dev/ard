@@ -368,6 +368,39 @@ fn a_definition_wins_over_its_declarations_and_names_them() {
 }
 
 #[test]
+fn a_swift_type_wins_over_its_extensions() {
+    let dir = directory("symbol_extension");
+    let source = "\
+struct Tide {
+    init() {}
+}
+
+extension Tide: Equatable {
+    func f() {}
+}
+
+extension View {
+    func a() {}
+}
+
+extension View {
+    func b() {}
+}
+";
+    fs::write(dir.join("a.swift"), source).unwrap();
+    let (code, json) = run(&dir, &["symbol", "a.swift", "Tide"]);
+    assert_eq!(
+        (code, &json["data"]["symbol"]["kind"]),
+        (0, &json!("struct"))
+    );
+    let (code, json) = run(&dir, &["symbol", "a.swift", "Tide", "--line", "6"]);
+    let kind = &json["data"]["symbol"]["kind"];
+    assert_eq!((code, kind), (0, &json!("extension")));
+    let (code, json) = run(&dir, &["symbol", "a.swift", "View"]);
+    assert_eq!(code, 3, "the file has two of them: {json}");
+}
+
+#[test]
 fn names_can_be_written_as_the_language_does() {
     let dir = directory("symbol_names");
     let ruby =
@@ -375,6 +408,27 @@ fn names_can_be_written_as_the_language_does() {
     fs::write(dir.join("a.rb"), ruby).unwrap();
     let cpp = "namespace n {\nstruct A {\n  bool operator==(A b);\n  ~A();\n};\n}\n";
     fs::write(dir.join("a.cpp"), cpp).unwrap();
+    let kotlin = "\
+class A {
+    constructor(x: Int)
+    companion object {
+        fun of() = A(1)
+    }
+}
+fun Map.Entry<K, V>?.show() {}
+fun `with spaces`() {}
+";
+    fs::write(dir.join("a.kt"), kotlin).unwrap();
+    let swift = "\
+extension Array.Index {
+    init?(a: Int) {}
+}
+extension [Int] {
+    static func < (a: Self, b: Self) -> Bool { true }
+    func `default`() {}
+}
+";
+    fs::write(dir.join("a.swift"), swift).unwrap();
     for (file, name, expected) in [
         ("a.rb", "A#b?", "M::A::b?"),
         ("a.rb", "M::A.==", "M::A::=="),
@@ -382,6 +436,14 @@ fn names_can_be_written_as_the_language_does() {
         ("a.cpp", "A::operator==", "n::A::operator=="),
         ("a.cpp", "n.A", "n::A"),
         ("a.cpp", "~A", "n::A::~A"),
+        ("a.kt", "A.Companion.of", "A::Companion::of"),
+        ("a.kt", "A.constructor", "A::constructor"),
+        ("a.kt", "Map.Entry.show", "Map::Entry::show"),
+        ("a.kt", "with spaces", "with spaces"),
+        ("a.swift", "Array.Index", "Array::Index"),
+        ("a.swift", "Array.Index.init", "Array::Index::init"),
+        ("a.swift", "[Int].<", "[Int]::<"),
+        ("a.swift", "default", "[Int]::default"),
     ] {
         let (code, json) = run(&dir, &["symbol", file, name]);
         assert_eq!(code, 0, "{name}: {json}");
