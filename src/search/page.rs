@@ -8,25 +8,28 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use super::enclosing::{self, Owner, Part, Source};
 use super::{Query, scan};
 use crate::budget::{Budget, elide_middle};
 use crate::config::{Config, Overrides};
 use crate::encoding::TextEncoding;
 use crate::model::Envelope;
-use crate::reader::{on_one_line, plural};
+use crate::reader::{GAP, line_prefix, line_range, on_one_line, plural, truncation_note};
 use crate::resume::{Resume, command_line, json_args, shell_word};
 
-/// Header and hints share 500 characters, not counting what is searched for and
-/// where in commands.
-const MAX_HEADER_PATTERN: usize = 80;
-const MAX_HEADER_PATH: usize = 100;
+/// Header and hints share 500 characters, not counting commands.
+const MAX_NOTE_PATH: usize = 100;
+/// For the name of a function that is not shown whole.
+const MAX_LABEL: usize = 200;
 
 /// The `data` object of `ard search --json`.
 #[derive(Debug, Serialize)]
 pub struct SearchData {
     pub pattern: String,
     /// The path as given, or `.`; bytes that are not Unicode are replaced.
+    /// Several are separated by spaces.
     pub path: String,
+    pub paths: Vec<String>,
     /// Number of the first match shown, above 1 after `--skip`.
     pub first_match: usize,
     /// Matching lines shown.
@@ -50,6 +53,9 @@ pub struct FileMatches {
     pub encoding: String,
     pub encoding_guessed: bool,
     pub lines: Vec<Line>,
+    /// What the lines belong to, if whole functions were asked for.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Part>,
 }
 
 #[derive(Debug, Serialize)]
@@ -91,7 +97,10 @@ pub(super) struct Page {
 
 impl Page {
     pub fn new(query: &Query, config: &Config) -> Self {
-        let root = query.root();
+        let paths = query.roots().into_iter();
+        let paths: Vec<String> = paths
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
         Self {
             query: query.clone(),
             budget: Budget::new(config),
@@ -99,7 +108,8 @@ impl Page {
             result: SearchResult {
                 data: SearchData {
                     pattern: query.pattern.clone(),
-                    path: root.to_string_lossy().into_owned(),
+                    path: paths.join(" "),
+                    paths,
                     first_match: query.skip.saturating_add(1),
                     matches: 0,
                     more: false,
@@ -137,8 +147,8 @@ impl Page {
         self.files_listed
     }
 
-    pub fn set_files_listed(&mut self, count: usize) {
-        self.files_listed = count;
+    pub fn add_files_listed(&mut self, count: usize) {
+        self.files_listed += count;
     }
 
     /// `message` starts with the path.
@@ -175,6 +185,10 @@ impl Page {
         if self.is_full {
             return;
         }
+        if self.query.whole {
+            self.take_whole(path, encoding, lines, seen);
+            return;
+        }
         let mut file = None;
         // Lines before this index are done with.
         let mut from = 0;
@@ -201,16 +215,86 @@ impl Page {
                 to += 1;
             }
             let index = *file.get_or_insert_with(|| self.add_file(path, encoding));
-            if !self.show(path, index, &lines[from..to], hit - from) {
-                self.is_full = true;
-                if self.result.data.files[index].lines.is_empty() {
-                    self.result.data.files.pop();
-                    self.result.labels.pop();
-                }
+            if !self.show(path, index, &lines[from..to], hit - from, None) {
+                self.stop_in(index);
                 return;
             }
             self.result.data.matches += 1;
             from = to;
+        }
+    }
+
+    /// Ends the output. A file of which nothing was shown is not mentioned.
+    fn stop_in(&mut self, file: usize) {
+        self.is_full = true;
+        if self.result.data.files[file].lines.is_empty() {
+            self.result.data.files.pop();
+            self.result.labels.pop();
+        }
+    }
+
+    /// Like `take`, but shows the function or type around each match. All
+    /// matches in it are shown at once, even if that is one too many.
+    fn take_whole(
+        &mut self,
+        path: &Path,
+        encoding: &TextEncoding,
+        lines: Vec<scan::Line>,
+        mut seen: usize,
+    ) {
+        let is_hit = |line: &&scan::Line| line.hit.is_some();
+        let hits: Vec<usize> = lines.iter().filter(is_hit).map(|line| line.n).collect();
+        let context = self.query.context;
+        let source = Source::new(path, &hits, context).unwrap_or_else(|| {
+            let last = lines.last().map_or(0, |line| line.n);
+            let windows = hits.iter().map(|n| Part::window(*n, context, last));
+            Source {
+                text: String::new(),
+                parts: enclosing::merge(windows),
+            }
+        });
+        let text: Vec<&str> = source.text.lines().collect();
+        let mut file = None;
+        for part in source.parts {
+            let found = lines.iter().skip_while(|line| line.n < part.start);
+            let found = found.take_while(|line| line.n <= part.end);
+            let shown: Vec<scan::Line> = if text.is_empty() {
+                found.cloned().collect()
+            } else {
+                let mut found = found.filter(is_hit).peekable();
+                let all = (part.start..=part.end).zip(&text[part.start - 1..]);
+                all.map(|(n, text)| match found.next_if(|line| line.n == n) {
+                    Some(hit) => hit.clone(),
+                    None => scan::Line::context(n, text),
+                })
+                .collect()
+            };
+            let hits = (0..shown.len()).filter(|index| shown[*index].hit.is_some());
+            // An earlier search has shown those before.
+            let hits: Vec<usize> = hits.skip(self.query.skip.saturating_sub(seen)).collect();
+            seen += shown.iter().filter(is_hit).count();
+            let Some(&first) = hits.first() else {
+                continue;
+            };
+            let matches = self.result.data.matches;
+            if matches > 0 && matches + hits.len() > self.config.max_matches.get() {
+                self.is_full = true;
+                return;
+            }
+            let index = *file.get_or_insert_with(|| self.add_file(path, encoding));
+            if self.show(path, index, &shown, first, Some(&part)) {
+                let file = &self.result.data.files[index];
+                let start = file.parts.last().map_or(0, |part| part.start);
+                let lines = file.lines.iter().filter(|line| line.n >= start);
+                let shown = lines.filter(|line| line.match_col.is_some()).count();
+                self.result.data.matches += shown.min(hits.len());
+                self.is_full = shown < hits.len();
+            } else {
+                self.stop_in(index);
+            }
+            if self.is_full {
+                return;
+            }
         }
     }
 
@@ -222,6 +306,7 @@ impl Page {
             encoding: encoding.name(),
             encoding_guessed: encoding.is_guessed(),
             lines: Vec::new(),
+            parts: Vec::new(),
         });
         self.result.data.files.len() - 1
     }
@@ -229,21 +314,34 @@ impl Page {
     /// Adds the match at index `hit` with the context around it. Returns
     /// `false` if that does not fit. The first match is always shown, with as
     /// much of its context on both sides as there is room for.
-    fn show(&mut self, path: &Path, file: usize, lines: &[scan::Line], hit: usize) -> bool {
+    fn show(
+        &mut self,
+        path: &Path,
+        file: usize,
+        lines: &[scan::Line],
+        hit: usize,
+        part: Option<&Part>,
+    ) -> bool {
         let is_first = self.budget.used() == 0;
         let mut shown = 0..lines.len();
-        let mut fitted = self.fit(file, lines, false);
+        let mut fitted = self.fit(file, lines, part, false);
         if fitted.is_none() && is_first {
+            // Another match is not context.
+            let is_hit = |line: &scan::Line| line.hit.is_some();
+            let before = lines[..hit].iter().rposition(is_hit);
+            let from = before.map_or(0, |index| index + 1);
+            let after = lines[hit + 1..].iter().position(is_hit);
+            let to = after.map_or(lines.len(), |index| hit + 1 + index);
             let around = |context: usize| {
-                hit.saturating_sub(context)..lines.len().min(hit.saturating_add(context + 1))
+                from.max(hit.saturating_sub(context))..to.min(hit.saturating_add(context + 1))
             };
             // The most context that fits is at least `low` and below `high`.
             let (mut low, mut high) = (0, lines.len());
-            fitted = self.fit(file, &lines[around(0)], true);
+            fitted = self.fit(file, &lines[around(0)], part, true);
             shown = around(0);
             while high - low > 1 {
                 let middle = low + (high - low) / 2;
-                let candidate = self.fit(file, &lines[around(middle)], false);
+                let candidate = self.fit(file, &lines[around(middle)], part, false);
                 if candidate.is_some() {
                     (low, fitted, shown) = (middle, candidate, around(middle));
                 } else {
@@ -262,6 +360,13 @@ impl Page {
             return false;
         };
         self.budget = budget;
+        if let Some(part) = part {
+            self.result.data.files[file].parts.push(Part {
+                start: lines[shown.start].n,
+                end: lines[shown.end - 1].n,
+                ..part.clone()
+            });
+        }
         for line in fitted {
             let shown = line.text.chars().count();
             let col = if line.truncated_chars > 0 {
@@ -280,18 +385,33 @@ impl Page {
 
     /// The lines as they are printed and the budget left after them, or `None`
     /// if they do not fit. A match alone can be `forced` to fit.
-    fn fit(&self, file: usize, lines: &[scan::Line], forced: bool) -> Option<(Budget, Vec<Line>)> {
+    fn fit(
+        &self,
+        file: usize,
+        lines: &[scan::Line],
+        part: Option<&Part>,
+        forced: bool,
+    ) -> Option<(Budget, Vec<Line>)> {
         let mut budget = self.budget.clone();
         let mut fitted = Vec::new();
-        let mut before = self.result.data.files[file].lines.last().map(|line| line.n);
+        let shown = &self.result.data.files[file];
+        let mut before = shown.lines.last().map(|line| line.n);
+        let part = part.zip(lines.first()).map(|(part, line)| Part {
+            start: line.n,
+            end: lines[lines.len() - 1].n,
+            ..part.clone()
+        });
         for line in lines {
             let mut prefix = number(line.n, line.hit.is_some()).len();
-            match before {
-                None => prefix += self.result.labels[file].chars().count() + 1,
-                Some(before) if self.query.context > 0 && line.n > before + 1 => {
-                    prefix += SEPARATOR.len() + 1;
-                }
-                Some(_) => {}
+            if before.is_none() {
+                prefix += self.result.labels[file].chars().count() + 1;
+            }
+            let part = part.as_ref().filter(|part| part.start == line.n);
+            let heading = part.and_then(|part| heading(part, shown.parts.last()));
+            if let Some(heading) = heading {
+                prefix += heading.chars().count() + 1;
+            } else if self.query.has_gaps() && is_apart(before, line.n) {
+                prefix += GAP.len() + 1;
             }
             fitted.push(self.admit(&mut budget, prefix, line)?);
             if budget.is_exhausted() && !forced {
@@ -327,14 +447,29 @@ impl Page {
     }
 }
 
-/// Stands between lines of a file that do not follow each other, where context
-/// was asked for.
-const SEPARATOR: &str = "--";
-
-/// The number of a line: `|` follows that of a match, `-` that of context.
+/// The number of a line. `:` marks a match, as in the output of grep.
 fn number(n: usize, is_match: bool) -> String {
-    let mark = if is_match { '|' } else { '-' };
-    format!("{n:>4} {mark} ")
+    line_prefix(n, if is_match { ":" } else { "" })
+}
+
+fn is_apart(before: Option<usize>, n: usize) -> bool {
+    before.is_some_and(|before| n > before + 1)
+}
+
+/// Names the function above lines that are only a part of it, unless the lines
+/// before are from the same one.
+fn heading(part: &Part, before: Option<&Part>) -> Option<String> {
+    let symbol = part.longer_symbol()?;
+    let is_known = before.is_some_and(|before| before.symbol.as_ref() == Some(symbol));
+    let Owner {
+        kind,
+        name,
+        start,
+        end,
+    } = symbol;
+    let name = elide_middle(name, MAX_LABEL);
+    let lines = line_range(*start, *end);
+    (!is_known).then(|| format!("@@ {} {name}, lines {lines}", kind.name()))
 }
 
 /// Shows that `skipped` characters stand before the text.
@@ -387,7 +522,7 @@ impl SearchResult {
 
     fn unreadable_note(&self) -> Option<String> {
         let first = on_one_line(self.first_unreadable.as_ref()?);
-        let first = elide_middle(&first, MAX_HEADER_PATH);
+        let first = elide_middle(&first, MAX_NOTE_PATH);
         Some(match self.data.unreadable {
             1 => format!("this could not be read: {first}"),
             count => format!("{count} files or directories could not be read, first: {first}"),
@@ -401,10 +536,16 @@ impl SearchResult {
         for (file, label) in self.data.files.iter().zip(&self.labels) {
             let _ = writeln!(out, "{label}");
             let mut before = None;
+            let mut parts = file.parts.iter().peekable();
+            let mut last_part = None;
             for line in &file.lines {
-                let is_apart = before.is_some_and(|before| line.n > before + 1);
-                if is_apart && self.query.context > 0 {
-                    let _ = writeln!(out, "{SEPARATOR}");
+                let part = parts.next_if(|part| part.start == line.n);
+                let heading = part.and_then(|part| heading(part, last_part));
+                last_part = part.or(last_part);
+                if let Some(heading) = heading {
+                    let _ = writeln!(out, "{heading}");
+                } else if self.query.has_gaps() && is_apart(before, line.n) {
+                    let _ = writeln!(out, "{GAP}");
                 }
                 let _ = writeln!(out, "{line}");
                 before = Some(line.n);
@@ -428,32 +569,28 @@ impl SearchResult {
         }
     }
 
+    /// Which matches these are, of how many. What was searched for is in the
+    /// command, so it is not repeated.
     fn header(&self) -> String {
         let data = &self.data;
-        let short = |text: &str, max| elide_middle(&on_one_line(text), max).into_owned();
-        let last = data.first_match + data.matches - 1;
-        let range = if data.matches == 1 {
-            format!("match {last}")
-        } else {
-            format!("matches {}-{last}", data.first_match)
-        };
         // More may be in what could not be read.
         let at_least = if data.unreadable > 0 { "at least " } else { "" };
         let files = plural(data.total_files, "file");
+        let is_cut = data.more || self.lost_context.is_some() || !self.cut.is_empty();
+        let state = truncation_note(is_cut);
+        if data.matches == data.total_matches {
+            let ending = if data.matches == 1 { "" } else { "es" };
+            return format!("{at_least}{} match{ending} in {files}{state}", data.matches);
+        }
+        let last = data.first_match + data.matches - 1;
+        let ending = if data.matches == 1 { "" } else { "es" };
         let files = match data.files.len() {
             shown if shown == data.total_files => files,
             shown => format!("{shown} of {files}"),
         };
-        let more = match data.remaining_matches {
-            0 => "no more results".to_owned(),
-            count => format!("{at_least}{}", plural(count, "more result")),
-        };
-        let is_cut = data.more || self.lost_context.is_some() || !self.cut.is_empty();
-        let state = if is_cut { "truncated" } else { "not truncated" };
         format!(
-            "{} | {} | {range} of {at_least}{} in {files} | {more} | {state}",
-            short(&data.pattern, MAX_HEADER_PATTERN),
-            short(&data.path, MAX_HEADER_PATH),
+            "match{ending} {} of {at_least}{} in {files}{state}",
+            line_range(data.first_match, last),
             data.total_matches,
         )
     }

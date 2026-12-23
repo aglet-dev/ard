@@ -310,6 +310,9 @@ pub fn temporary_file() -> fs::File {
 #[cfg(unix)]
 fn open_terminal() -> (fs::File, fs::File) {
     use std::os::fd::FromRawFd;
+    // On macOS, openpty can fail if two threads call it at the same time.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock();
     let (mut master, mut terminal) = (0, 0);
     let null = std::ptr::null_mut();
     // SAFETY: both descriptors are new and owned by the files returned.

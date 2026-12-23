@@ -67,6 +67,19 @@ impl Resume {
     }
 }
 
+/// Repeats the limits that were given as options.
+pub(crate) fn push_limits(args: &mut Vec<OsString>, limits: &Overrides) {
+    let limits = [
+        ("--max-chars", limits.max_chars),
+        ("--max-line-len", limits.max_line_len),
+    ];
+    for (name, value) in limits {
+        if let Some(value) = value {
+            args.extend([name.into(), value.to_string().into()]);
+        }
+    }
+}
+
 pub fn read_args(path: &Path) -> Vec<OsString> {
     vec!["ard".into(), "read".into(), operand(path)]
 }

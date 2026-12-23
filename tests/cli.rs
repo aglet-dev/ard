@@ -33,6 +33,8 @@ fn help_tells_an_agent_which_command_to_use() {
         "ard outline FILE",
         "ard symbol FILE NAME",
         "ard read FILE -s 40 -e 80",
+        "ard search PATTERN -W",
+        "a.rs:10-40,80-95",
         "marked 'block'",
         "'next:'",
         "Exit codes: 0",
@@ -69,10 +71,10 @@ fn usage_errors_go_to_stderr_without_json() {
 
 #[test]
 fn usage_errors_are_json_on_stdout_with_json() {
-    let cases: [(&[&str], Option<&str>, &str); 9] = [
+    let cases: [(&[&str], Option<&str>, &str); 10] = [
         (&["--json"], None, "subcommand"),
         (&["--json", "--bogus"], None, "--bogus"),
-        (&["read", "--json"], Some("read"), "<FILE>"),
+        (&["read", "--json"], Some("read"), "<FILE[:LINES]>..."),
         (&["read", "--bogus", "--json"], Some("read"), "--bogus"),
         (
             &["--max-chars", "0", "--json", "a.rs"],
@@ -85,6 +87,11 @@ fn usage_errors_are_json_on_stdout_with_json() {
             "at least 1",
         ),
         (&["a.rs", "-s", "0", "--json"], Some("read"), "at least 1"),
+        (
+            &["a.rs", "-s", "1", "-s", "9", "--json"],
+            Some("read"),
+            "tip: to read several places at once, use 'ard read a.rs:10-40,80-95 b.rs:5-9'",
+        ),
         (
             &["a.rs", "-e", "2", "-n", "2", "--json"],
             Some("read"),

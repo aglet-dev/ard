@@ -11,7 +11,7 @@ use crate::budget::{Budget, elide_middle};
 use crate::config::{Config, Overrides};
 use crate::errors::{Lines, list_lines};
 use crate::model::{Envelope, Error, ErrorCode};
-use crate::reader::{encoding_note, header_path, plural, truncation_note};
+use crate::reader::{encoding_cell, header_path, line_range, plural, truncation_note};
 use crate::resume::{Resume, command_line, json_args};
 use crate::syntax::{self, Kind, Symbol};
 
@@ -155,7 +155,7 @@ pub(crate) fn entries<'a>(
             Kind::Block => format!("{:indent$}block | ", ""),
             kind => format!("{:indent$}{} {name} | ", "", kind.name()),
         };
-        let prefix = format!("{:>9} | ", format!("{}-{}", symbol.start, symbol.end));
+        let prefix = format!("{}\t", line_range(symbol.start, symbol.end));
         let whole = label.clone() + &symbol.signature;
         let shown = budget.admit(prefix.len(), &whole)?;
         let signature = shown.text.get(label.len()..).unwrap_or_default();
@@ -191,17 +191,17 @@ impl Listing {
         let total = data.total_symbols;
         let range = match data.symbols.len() {
             0 => "no symbols".to_owned(),
+            count if count == total => plural(total, "symbol"),
             count => {
                 let first = data.skipped_symbols + 1;
                 format!("symbols {first}-{} of {total}", first + count - 1)
             }
         };
         let mut out = format!(
-            "{} | {} | {range} | {} | {} | {}{}\n",
+            "{} | {} | {range}{}{}{}\n",
             header_path(&data.path),
-            data.language,
             plural(data.total_lines, "line"),
-            encoding_note(&data.encoding, data.encoding_guessed, data.replacements),
+            encoding_cell(&data.encoding, data.encoding_guessed, data.replacements),
             self.note,
             self.truncation_note(),
         );
@@ -215,7 +215,7 @@ impl Listing {
         let is_cut = |entry: &&Entry| entry.signature_lines.is_some();
         match self.data.symbols.iter().filter(is_cut).count() {
             count if count > 0 && self.rest.is_none() => {
-                format!("{} cut", plural(count, "signature"))
+                format!(" | {} cut", plural(count, "signature"))
             }
             _ => truncation_note(self.rest.is_some()).to_owned(),
         }

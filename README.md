@@ -71,13 +71,18 @@ Read and search code with `ard`. Run `ard --help` once to learn how.
 
 ```console
 $ ard src/budget.rs -s 40 --max-chars 150
-src/budget.rs | lines 40-42 of 322 | 280 remaining | utf-8 | truncated
-  40 | /// Characters the truncation marker can take, with room to spare.
-  41 | const MARKER_ROOM: usize = 64;
-  42 | 
+src/budget.rs:40-42 of 322 | truncated
+40	/// Characters the truncation marker can take, with room to spare.
+41	const MARKER_ROOM: usize = 64;
+42	
 next: ard read src/budget.rs -s 43 --max-chars 150
 outline: ard outline src/budget.rs
 ```
+
+The first line says where the lines are, in the form that `ard read` takes, and
+how many the file has. Anything else is only there if it is out of the ordinary,
+such as `truncated` or an encoding. Each line of code follows its number and a tab.
+These cost the least of the forms that keep the indentation apart from the number.
 
 `ard <file>` is short for `ard read <file>`. A command name always wins, so a
 file called `search` is read with `ard ./search`.
@@ -98,9 +103,49 @@ file called `search` is read with `ard ./search`.
 - UTF-8, and UTF-16 with a byte order mark, are recognized. Any other text is
   decoded with a guessed encoding, marked `(guessed)`.
 - Invalid bytes in text that is otherwise UTF-8 are shown as U+FFFD, and the
-  header gives their number. In JSON it is `replacements`.
+  first line gives their number. In JSON it is `replacements`.
 - A file with a NUL byte in its first 4 KB is refused as binary.
 - Files are streamed, so memory use does not depend on their size.
+
+### Several places at once
+
+A file can be followed by the lines to read, and there can be more than one:
+
+```console
+$ ard src/budget.rs:40-41,49-51 src/lib.rs:1-3
+src/budget.rs | 2 ranges of 322 lines
+40	/// Characters the truncation marker can take, with room to spare.
+41	const MARKER_ROOM: usize = 64;
+--
+49	        return Cow::Borrowed(text);
+50	    }
+51	    let Some(kept) = max_chars.checked_sub(MARK.len()) else {
+src/lib.rs:1-3 of 21
+1	//! Core library of `ard`. The CLI is a thin layer over these modules.
+2	
+3	pub mod blocks;
+```
+
+| Form | Lines |
+| :-- | :-- |
+| `a.rs` | All |
+| `a.rs:40` | One line |
+| `a.rs:10-40` | From 10 to 40, both included |
+| `a.rs:200-` | From 200 to the end |
+| `a.rs:10-40,80-95` | Several ranges, with `--` between them |
+
+- All places share one budget. When it is spent, `next:` is the command for
+  everything that was not reached, in the same form.
+- The lines of a file are printed in its order and each one once, also if ranges
+  overlap.
+- `-s`, `-e` and `-n` hold for every file, as in `ard read a.rs b.rs -n 30`.
+- What cannot be read is reported on standard error, and the exit code is 2. The
+  rest is printed all the same.
+- With `--json` and more than one file, `data` has the list `files`. Each has the
+  fields that `data` has for one file, or an `error`, or `"skipped": true` if the
+  budget was spent before.
+- An existing file whose name looks like `a.rs:40` is read whole.
+- PowerShell splits arguments at commas, so `'a.rs:10-40,80-95'` needs quotes there.
 
 ## Outlines and symbols
 
@@ -108,26 +153,27 @@ file called `search` is read with `ard ./search`.
 
 ```console
 $ ard outline src/budget.rs --max-chars 400
-src/budget.rs | rust | symbols 1-4 of 30 | 322 lines | utf-8 | truncated
-    10-15 | struct ClippedLine | pub struct ClippedLine<'a>
-    17-25 | impl fmt::Display for ClippedLine | impl fmt::Display for ClippedLine<'_>
-    18-24 |   method ClippedLine::fmt | fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result
-    27-38 | function clip_line | pub fn clip_line(line: &str, max_chars: usize) -> ClippedLine<'_>
-next: ard outline src/budget.rs --skip 4 --max-chars 400
+src/budget.rs | 322 lines | symbols 1-5 of 30 | truncated
+10-15	struct ClippedLine | pub struct ClippedLine<'a>
+17-25	impl fmt::Display for ClippedLine | impl fmt::Display for ClippedLine<'_>
+18-24	  method ClippedLine::fmt | fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result
+27-38	function clip_line | pub fn clip_line(line: &str, max_chars: usize) -> ClippedLine<'_>
+40-41	const MARKER_ROOM | const MARKER_ROOM: usize = 64;
+next: ard outline src/budget.rs --skip 5 --max-chars 400
 ```
 
 `ard symbol` prints one of them, whole, by its name:
 
 ```console
 $ ard symbol src/budget.rs ClippedLine::fmt
-src/budget.rs | method ClippedLine::fmt | lines 18-24 of 18-24 | utf-8 | not truncated
-  18 |     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-  19 |         f.write_str(self.text)?;
-  20 |         if self.truncated_chars > 0 {
-  21 |             write!(f, "... [truncated {} chars]", self.truncated_chars)?;
-  22 |         }
-  23 |         Ok(())
-  24 |     }
+src/budget.rs:18-24 | method ClippedLine::fmt
+18	    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+19	        f.write_str(self.text)?;
+20	        if self.truncated_chars > 0 {
+21	            write!(f, "... [truncated {} chars]", self.truncated_chars)?;
+22	        }
+23	        Ok(())
+24	    }
 ```
 
 Under a function of 100 lines or more, the outline also lists its larger parts, so
@@ -136,14 +182,14 @@ that an agent can read the one it needs instead of all of it:
 ```console
 $ ard outline NiaApp.kt
 ...
-  136-280 | function NiaApp | internal fun NiaApp( appState: NiaAppState, ... )
-  163-279 |   block | NiaNavigationSuiteScaffold
-  164-189 |     block | navigationSuiteItems
-  192-278 |     block | Scaffold
-  199-208 |       block | snackbarHost
-  210-277 |       block | Column
-  224-246 |         block | if (appState.navigationState.isAtTopLevel)
-  248-273 |         block | Box
+136-280	function NiaApp | internal fun NiaApp( appState: NiaAppState, ... )
+163-279	  block | NiaNavigationSuiteScaffold
+164-189	    block | navigationSuiteItems
+192-278	    block | Scaffold
+199-208	      block | snackbarHost
+210-277	      block | Column
+224-246	        block | if (appState.navigationState.isAtTopLevel)
+248-273	        block | Box
 ```
 
 - `block` marks what is not a symbol: a call, a closure, a condition or loop, a
@@ -153,7 +199,7 @@ $ ard outline NiaApp.kt
 - A part is listed from 10 lines on, or a fortieth of the function if that is
   more. It is taken apart itself from 50 lines on, or an eighth of the function. A
   constant or property of 100 lines is treated the same way if it has code in it.
-- Blocks count as symbols in `symbols 1-9 of 9` and for `--skip`. In JSON their
+- Blocks count as symbols in the first line and for `--skip`. In JSON their
   `kind` is `block`.
 
 More about both commands:
@@ -197,22 +243,34 @@ Each language is a Cargo feature, all on by default: `cargo build
 
 ```console
 $ ard search 'fn admit' src -C 1 -m 2
-fn admit | src | matches 1-2 of 4 in 1 of 2 files | 2 more results | truncated
+matches 1-2 of 4 in 1 of 2 files | truncated
 src/budget.rs
- 109 -     /// truncated.
- 110 |     pub fn admit<'a>(&mut self, prefix_chars: usize, line: &'a str) -> Option<ClippedLine<'a>> {
- 111 -         self.admit_head(prefix_chars, line, 0)
+109	    /// truncated.
+110:	    pub fn admit<'a>(&mut self, prefix_chars: usize, line: &'a str) -> Option<ClippedLine<'a>> {
+111	        self.admit_head(prefix_chars, line, 0)
 --
- 115 -     /// characters were kept and `dropped_chars` more were counted.
- 116 |     pub fn admit_head<'a>(
- 117 -         &mut self,
+115	    /// characters were kept and `dropped_chars` more were counted.
+116:	    pub fn admit_head<'a>(
+117	        &mut self,
 next: ard search 'fn admit' src -C 1 -m 2 --skip 2
 ```
 
-`|` follows the number of a matching line, `-` that of a line of context.
+`:` follows the number of a matching line, and nothing that of a line of context.
+`-W` brings the code along: the whole function or type that each match is in.
+
+```console
+$ ard search 'fn is_exhausted' src -W
+1 match in 1 file
+src/budget.rs
+172	    /// Whether the budget is spent, so that no further line is admitted.
+173:	    pub fn is_exhausted(&self) -> bool {
+174	        self.exhausted
+175	    }
+```
 
 | Option | Meaning |
 | :-- | :-- |
+| `-W` | The whole function or type around each match, as in `git grep -W` |
 | `-C N` | Lines of context on each side of a match |
 | `-i` | Ignore case |
 | `-F` | The pattern is plain text |
@@ -231,14 +289,23 @@ next: ard search 'fn admit' src -C 1 -m 2 --skip 2
   no look-around.
 - Results are in path order and the same on every run. The first line gives the
   total of matching lines and of files with a match, whether they are shown or not:
-  `matches 1-20 of 137 in 5 of 23 files | 117 more results`. With `--json` these are
+  `matches 1-20 of 137 in 5 of 23 files`. With `--json` these are
   `total_matches`, `total_files` and `remaining_matches`. Files that could not be
   read are named at the end, and the total is then `at least` that number.
 - A match and its context are shown together or not at all. Only the first match
   of an output gives up context if the budget is too small for it.
+- `-W` prints a function once, with all of its matches marked. If it has more than
+  100 lines, only its innermost shorter block is shown, or else 3 lines on each side
+  of the match. `@@ function run, lines 40-310` above them names the function. Outside
+  of functions, and in files that `ard outline` does not support, it is these 3 lines,
+  or as many as `-C` says. A function is not split between two outputs, so
+  there can be more matches than `-m` allows. This is for names with few matches:
+  the budget ends the output of a common one after some functions.
+- Several files and directories can be given, as in `ard search foo a.rs src`. They
+  are searched in this order.
 - Where a match is far into a long line, the part around it is shown.
 - Files that are binary, hidden or excluded by ignore rules are left out, and
-  symbolic links are not followed. A file named as `PATH` is always searched.
+  symbolic links are not followed. A file given as `PATH` is always searched.
   Ignore rules hold outside of Git repositories as well.
 - In Git Bash on Windows, a pattern that starts with `/` is turned into a Windows
   path before `ard` sees it. Write `[/]api` for `/api`.
@@ -251,7 +318,7 @@ functions and types that changed in it:
 
 ```console
 $ ard diff v0.2.0 v0.3.0
-v0.2.0 to v0.3.0 | files 1-23 of 23, +2287 -262 | overview | not truncated
+v0.2.0 to v0.3.0 | files 1-23 of 23, +2287 -262 | overview
 ...
       +49 -0 | queries/kotlin.scm | new
       +7 -15 | src/encoding.rs | decode, -decode_while
@@ -267,26 +334,26 @@ or for one function or type in it:
 
 ```console
 $ ard diff v0.2.0 v0.3.0 src/symbol.rs without_secondary
-src/symbol.rs | function without_secondary | +4 -3 | v0.2.0 to v0.3.0 | lines 1-14 of 14 | not truncated
+src/symbol.rs | function without_secondary | +4 -3 | v0.2.0 to v0.3.0
 @@
- 228 - /// Leaves out what only goes along with another match: the impl blocks and the
- 229 - /// constructors of a type, and declarations of something that is defined.
- 228 + /// Leaves out what only goes along with another match: the impl blocks, the
- 229 + /// extensions and the constructors of a type, and declarations of something that is defined.
- 230 | fn without_secondary<'a>(matches: &[&'a Symbol]) -> Vec<&'a Symbol> {
- 231 +     let is_addition = |symbol: &Symbol| matches!(symbol.kind, Kind::Impl | Kind::Extension);
- 232 |     let is_secondary = |symbol: &Symbol| {
- 233 |         let owner = symbol.name.rsplit_once("::");
- 234 |         matches.iter().any(|other| {
- 234 -             (symbol.kind == Kind::Impl && other.kind != Kind::Impl)
- 235 +             (is_addition(symbol) && !is_addition(other))
- 236 |                 || (symbol.is_declaration && !other.is_declaration && other.name == symbol.name)
- 237 |                 || owner.is_some_and(|(owner, name)| {
- 238 |                     other.name == owner && owner.rsplit("::").next() == Some(name)
+228-	/// Leaves out what only goes along with another match: the impl blocks and the
+229-	/// constructors of a type, and declarations of something that is defined.
+228+	/// Leaves out what only goes along with another match: the impl blocks, the
+229+	/// extensions and the constructors of a type, and declarations of something that is defined.
+230	fn without_secondary<'a>(matches: &[&'a Symbol]) -> Vec<&'a Symbol> {
+231+	    let is_addition = |symbol: &Symbol| matches!(symbol.kind, Kind::Impl | Kind::Extension);
+232	    let is_secondary = |symbol: &Symbol| {
+233	        let owner = symbol.name.rsplit_once("::");
+234	        matches.iter().any(|other| {
+234-	            (symbol.kind == Kind::Impl && other.kind != Kind::Impl)
+235+	            (is_addition(symbol) && !is_addition(other))
+236	                || (symbol.is_declaration && !other.is_declaration && other.name == symbol.name)
+237	                || owner.is_some_and(|(owner, name)| {
+238	                    other.name == owner && owner.rsplit("::").next() == Some(name)
 ```
 
-The number before `+` and `|` is that of the line in the new file, the one before
-`-` that in the old file. `@@` starts a new place and names the function it is in.
+`+` follows the number of an added line, `-` that of a removed one. The latter is the
+number in the old file, all others are those in the new one. `@@` starts a new place and names the function it is in.
 
 | Command | Shows |
 | :-- | :-- |
@@ -338,8 +405,8 @@ redirection, `$(...)`, or a program that captures output.
 ```console
 $ ard shims ~/.ard/shims
 $ ard exec -- bash -c 'cat bundle.min.js; cat bundle.min.js | wc -c'
-bundle.min.js | lines 1-1 of 1 | 0 remaining | utf-8 | truncated
-   1 | !function(e,t){... [truncated 99700 chars]
+bundle.min.js:1 of 1 | truncated
+1	!function(e,t){... [truncated 99700 chars]
 next: ard read /work/bundle.min.js -s 1 --col 301
 100000
 ```

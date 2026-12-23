@@ -9,6 +9,7 @@
 //! total tells whether to go on or to search for something narrower. Behind the
 //! last match that is shown, matches are only counted.
 
+mod enclosing;
 pub mod grep_syntax;
 mod page;
 mod scan;
@@ -29,9 +30,10 @@ use regex::{Regex, RegexBuilder};
 use crate::budget::Budget;
 use crate::config::{Config, Overrides};
 use crate::model::{Error, ErrorCode};
-use crate::reader::{cannot_read, on_one_line, plural};
+use crate::reader::{binary, cannot_read, on_one_line, plural};
 use crate::resume::{command_line, operand};
 
+pub use enclosing::{Owner, Part};
 use page::Page;
 pub use page::{FileMatches, Line, SearchData, SearchResult};
 use scan::{Needle, Scanned};
@@ -40,15 +42,20 @@ use scan::{Needle, Scanned};
 const BATCH: usize = 32;
 /// More threads than this get in each other's way when opening files.
 const MAX_THREADS: usize = 12;
+/// Lines next to a match that no function or type of moderate length holds.
+const WHOLE_CONTEXT: usize = 3;
 
 /// What to search for, and where.
 #[derive(Debug, Clone, Default)]
 pub struct Query {
     pub pattern: String,
-    /// The current directory if `None`.
-    pub path: Option<PathBuf>,
+    /// Searched in this order. The current directory if empty.
+    pub paths: Vec<PathBuf>,
     /// Lines shown on each side of a match.
     pub context: usize,
+    /// Show the function or type that a match is in. `context` then only
+    /// matters where there is none, or where it is long.
+    pub whole: bool,
     pub ignore_case: bool,
     /// The pattern is plain text.
     pub fixed: bool,
@@ -68,16 +75,13 @@ pub fn search(query: &Query, config: &Config) -> Result<SearchResult, Error> {
 }
 
 fn run(query: &Query, regex: Regex, config: &Config) -> Result<Page, Error> {
-    let root = query.root();
-    let kind = fs::metadata(root).map_err(|error| cannot_read(root, &error))?;
-    if !kind.is_dir() && !kind.is_file() {
-        let error = io::Error::other("it is neither a regular file nor a directory");
-        return Err(cannot_read(root, &error));
-    }
-
     let mut page = Page::new(query, config);
     // Context of the last match that is shown ends where the next one begins.
-    let shown = query.skip.saturating_add(config.max_matches.get());
+    let mut shown = query.skip.saturating_add(config.max_matches.get());
+    if query.whole {
+        // The last function shown may hold more matches.
+        shown = shown.saturating_add(crate::blocks::LONG);
+    }
     let needle = Needle::new(
         regex,
         &query.pattern,
@@ -85,25 +89,39 @@ fn run(query: &Query, regex: Regex, config: &Config) -> Result<Page, Error> {
         shown.saturating_add(1),
         Budget::new(config).head_chars(),
     );
-    if kind.is_file() {
-        match needle.scan(root, &mut Vec::new()) {
-            Err(error) => return Err(cannot_read(root, &error)),
-            Ok(Scanned::Binary) => {
-                return Err(Error::new(
-                    ErrorCode::Binary,
-                    format!("'{}' is a binary file", root.display()),
-                ));
-            }
-            Ok(Scanned::Text {
-                encoding,
-                lines,
-                matches,
-            }) => page.take(root, &encoding, lines, matches),
+    let roots = query.roots();
+    for root in &roots {
+        match search_root(query, root, &needle, &mut page) {
+            // The others can still be searched.
+            Err(error) if roots.len() > 1 => page.note_unreadable(error.message),
+            done => done?,
         }
-    } else {
-        search_tree(query, root, &needle, &mut page);
     }
     Ok(page)
+}
+
+fn search_root(query: &Query, root: &Path, needle: &Needle, page: &mut Page) -> Result<(), Error> {
+    let failed = |error| cannot_read(root, &error);
+    let kind = fs::metadata(root).map_err(failed)?;
+    if kind.is_dir() {
+        search_tree(query, root, needle, page);
+        return Ok(());
+    }
+    if !kind.is_file() {
+        let error = "it is neither a regular file nor a directory";
+        return Err(failed(io::Error::other(error)));
+    }
+    match needle.scan(root, &mut Vec::new()).map_err(failed)? {
+        Scanned::Binary => Err(binary(root)),
+        Scanned::Text {
+            encoding,
+            lines,
+            matches,
+        } => {
+            page.take(root, &encoding, lines, matches);
+            Ok(())
+        }
+    }
 }
 
 fn build(query: &Query) -> Result<Regex, regex::Error> {
@@ -270,18 +288,16 @@ fn as_file(entry: Result<ignore::DirEntry, ignore::Error>) -> Option<Result<Path
 }
 
 fn ignore_rules_skip_files(query: &Query, listed: usize) -> bool {
-    let root = query.root();
-    if root.is_file() {
-        return false;
-    }
     let all = Query {
         no_ignore: true,
         ..query.clone()
     };
-    let walk = walk(&all, root)
-        .filter_entry(|entry| entry.file_name() != ".git")
-        .build();
-    let files = walk.filter_map(as_file).filter(Result::is_ok);
+    let directories = query.roots().into_iter().filter(|root| root.is_dir());
+    let files = directories.flat_map(|root| {
+        let mut walk = walk(&all, root);
+        walk.filter_entry(|entry| entry.file_name() != ".git");
+        walk.build().filter_map(as_file).filter(Result::is_ok)
+    });
     files.take(listed.saturating_add(1)).count() > listed
 }
 
@@ -315,7 +331,8 @@ type Batch = (usize, Vec<Result<PathBuf, String>>);
 fn search_tree(query: &Query, root: &Path, needle: &Needle, page: &mut Page) {
     let threads = thread::available_parallelism().map_or(1, NonZeroUsize::get);
     let threads = threads.min(MAX_THREADS);
-    let cutoff = &Cutoff(AtomicUsize::new(usize::MAX));
+    let last = if page.is_full() { 0 } else { usize::MAX };
+    let cutoff = &Cutoff(AtomicUsize::new(last));
     let mut walk = walk(query, root);
     walk.sort_by_file_name(|a, b| a.cmp(b));
     let (to_search, batches) = mpsc::sync_channel::<Batch>(4 * threads);
@@ -349,7 +366,7 @@ fn search_tree(query: &Query, root: &Path, needle: &Needle, page: &mut Page) {
         collect(outcomes.into_iter(), cutoff, needle, page);
         lister.join().unwrap_or_default()
     });
-    page.set_files_listed(listed);
+    page.add_files_listed(listed);
 }
 
 /// Passes the files on in batches and returns their number.
@@ -441,8 +458,21 @@ fn shown_path(path: &Path) -> &Path {
 }
 
 impl Query {
-    fn root(&self) -> &Path {
-        self.path.as_deref().unwrap_or(Path::new("."))
+    fn roots(&self) -> Vec<&Path> {
+        if self.paths.is_empty() {
+            return vec![Path::new(".")];
+        }
+        self.paths.iter().map(PathBuf::as_path).collect()
+    }
+
+    /// Whether the output says where lines are missing in between.
+    fn has_gaps(&self) -> bool {
+        self.whole || self.context > 0
+    }
+
+    /// Lines of context if none are asked for.
+    pub fn default_context(whole: bool) -> usize {
+        if whole { WHOLE_CONTEXT } else { 0 }
     }
 
     /// The command line that repeats this search, starting with `ard`.
@@ -453,6 +483,7 @@ impl Query {
                 options.push(name.into());
             }
         };
+        flag("-W", self.whole);
         flag("-i", self.ignore_case);
         flag("-F", self.fixed);
         flag("--no-ignore", self.no_ignore);
@@ -464,14 +495,15 @@ impl Query {
             }
         };
         let some = |limit: Option<NonZeroUsize>| limit.map(NonZeroUsize::get);
-        option("-C", (self.context > 0).then_some(self.context));
+        let is_default = self.context == Self::default_context(self.whole);
+        option("-C", (!is_default).then_some(self.context));
         option("-m", some(limits.max_matches));
         option("--skip", (self.skip > 0).then_some(self.skip));
         option("--max-chars", some(limits.max_chars));
         option("--max-line-len", some(limits.max_line_len));
 
         let mut operands: Vec<OsString> = vec![self.pattern.clone().into()];
-        operands.extend(self.path.as_deref().map(operand));
+        operands.extend(self.paths.iter().map(|path| operand(path)));
         let mut args: Vec<OsString> = vec!["ard".into(), "search".into()];
         if self.pattern.starts_with('-') {
             args.extend(options);

@@ -51,6 +51,18 @@ pub struct Hit {
     pub length: usize,
 }
 
+impl Line {
+    pub fn context(n: usize, text: &str) -> Self {
+        Self {
+            n,
+            hit: None,
+            skipped: 0,
+            text: text.to_owned(),
+            dropped: 0,
+        }
+    }
+}
+
 impl Hit {
     /// Where to start showing a line of `total` characters if `room` of them
     /// can be shown: at its start if that shows the match, or a little before

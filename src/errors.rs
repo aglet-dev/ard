@@ -69,7 +69,7 @@ impl Unparsed {
         if self.is_empty() {
             String::new()
         } else {
-            format!("partial: could not parse {} | ", self.describe())
+            format!(" | partial: could not parse {}", self.describe())
         }
     }
 }

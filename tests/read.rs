@@ -54,17 +54,14 @@ fn text_output_has_a_header_numbered_lines_and_the_next_command() {
     fs::write(dir.join("a.rs"), numbered(500)).unwrap();
     assert_eq!(
         stdout(&dir, &["read", "a.rs", "-s", "9", "-e", "11"]),
-        "a.rs | lines 9-11 of 500 | 489 remaining | utf-8 | not truncated\n   \
-         9 | line 9\n  \
-         10 | line 10\n  \
-         11 | line 11\n"
+        "a.rs:9-11 of 500\n9\tline 9\n10\tline 10\n11\tline 11\n"
     );
     assert_eq!(
-        stdout(&dir, &["read", "a.rs", "-s", "9", "--max-chars", "32"]),
-        "a.rs | lines 9-10 of 500 | 490 remaining | utf-8 | truncated\n   \
-         9 | line 9\n  \
-         10 | line 10\n\
-         next: ard read a.rs -s 11 --max-chars 32\n\
+        stdout(&dir, &["read", "a.rs", "-s", "9", "--max-chars", "20"]),
+        "a.rs:9-10 of 500 | truncated\n\
+         9\tline 9\n\
+         10\tline 10\n\
+         next: ard read a.rs -s 11 --max-chars 20\n\
          outline: ard outline a.rs\n"
     );
 }
@@ -76,7 +73,7 @@ fn json_output_has_the_documented_fields() {
     let mut command = ard(&["read", "a b.rs", "--json", "--max-line-len", "5"]);
     let output = command
         .current_dir(&dir)
-        .env("ARD_MAX_CHARS", "48")
+        .env("ARD_MAX_CHARS", "42")
         .output()
         .unwrap();
     assert_eq!(
@@ -155,7 +152,7 @@ fn ranges_clamp_to_the_file_and_keep_their_end_when_continued() {
         assert_eq!(json["truncated"], false);
         assert!(json["next"].is_null());
     }
-    let cut = read_json(&dir, &["f", "-s", "5", "-n", "20", "--max-chars", "50"]);
+    let cut = read_json(&dir, &["f", "-s", "5", "-n", "20", "--max-chars", "30"]);
     let next = json!([
         "ard",
         "read",
@@ -165,7 +162,7 @@ fn ranges_clamp_to_the_file_and_keep_their_end_when_continued() {
         "-e",
         "24",
         "--max-chars",
-        "50"
+        "30"
     ]);
     assert_eq!(cut["next"], next);
 }
@@ -211,10 +208,7 @@ fn line_breaks_and_empty_files() {
         assert_eq!(lines_of(&json), expected, "{content:?}");
         assert_eq!(json["data"]["total_lines"], expected.len(), "{content:?}");
     }
-    assert_eq!(
-        stdout(&dir, &["f"]),
-        "f | empty file | 0 remaining | utf-8 | not truncated\n"
-    );
+    assert_eq!(stdout(&dir, &["f"]), "f | empty file\n");
 }
 
 #[test]
@@ -308,7 +302,7 @@ fn printed_commands_run_in_a_shell_and_leave_nothing_out() {
         .into_iter()
         .chain(std::env::split_paths(&path));
     let path = std::env::join_paths(path).unwrap();
-    let is_body = |line: &&str| line.get(4..7) == Some(" | ");
+    let is_body = |line: &&str| line.contains('\t');
 
     for max_chars in [12_000, 1000, 340] {
         let mut rebuilt = vec![String::new(); source.len()];
@@ -327,8 +321,8 @@ fn printed_commands_run_in_a_shell_and_leave_nothing_out() {
             let size: usize = body.iter().map(|line| line.chars().count() + 1).sum();
             assert!(size <= max_chars, "{size}");
             for line in &body {
-                let (number, shown) = line.split_once(" | ").unwrap();
-                let number: usize = number.trim().parse().unwrap();
+                let (number, shown) = line.split_once('\t').unwrap();
+                let number: usize = number.parse().unwrap();
                 let cut = shown.rfind("... [truncated ");
                 rebuilt[number - 1] += &shown[..cut.unwrap_or(shown.len())];
             }
@@ -392,7 +386,7 @@ fn header_and_hints_stay_short_and_the_command_keeps_the_whole_path() {
     let output = stdout(&dir, &args);
     let extra: usize = output
         .lines()
-        .filter(|line| line.get(4..7) != Some(" | "))
+        .filter(|line| !line.contains('\t'))
         .map(|line| line.replace(&path, "").chars().count() + 1)
         .sum();
     assert!(extra <= 500, "{extra}: {output}");
@@ -509,8 +503,7 @@ fn damaged_utf8_stays_utf8_and_says_what_was_replaced() {
     };
     assert_eq!(
         header("middle"),
-        "middle | lines 1-1 of 50 | 49 remaining | \
-         utf-8, 1 invalid sequence in the file replaced by U+FFFD | not truncated"
+        "middle:1 of 50 | utf-8, 1 invalid sequence in the file replaced by U+FFFD"
     );
     assert!(header("inside").contains("4 invalid sequences"));
 }
@@ -594,7 +587,7 @@ fn a_path_that_is_not_utf8_can_be_read_on() {
     let name = OsString::from_vec(b"a \xff.txt".to_vec());
     fs::write(dir.join(&name), numbered(9)).unwrap();
     let output = |options: &[&str]| {
-        let mut command = ard(&["--max-chars", "30"]);
+        let mut command = ard(&["--max-chars", "20"]);
         let command = command.arg(&name).args(options).current_dir(&dir);
         let output = command.output().unwrap();
         assert_eq!(output.status.code(), Some(0));

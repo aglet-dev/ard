@@ -10,7 +10,7 @@ use super::vcs::usage;
 use crate::budget::{Budget, ClippedLine, elide_middle};
 use crate::config::Config;
 use crate::model::Error;
-use crate::reader::plural;
+use crate::reader::{line_prefix, plural};
 
 /// Shown for a `\r` at the end of a line where only some lines have one.
 const CARRIAGE_RETURN: char = '\u{240D}';
@@ -360,21 +360,21 @@ impl Line {
     /// the new file.
     fn prefix(&self) -> String {
         let mark = match self.op {
-            Op::Context => '|',
-            Op::Removed => '-',
-            Op::Added => '+',
+            Op::Context => "",
+            Op::Removed => "-",
+            Op::Added => "+",
         };
         let n = self.new.or(self.old).unwrap_or_default();
         let before = match self.col {
             1 => String::new(),
             col => format!("[truncated {} chars] ...", col - 1),
         };
-        format!("{n:>4} {mark} {before}")
+        line_prefix(n, mark) + &before
     }
 
     fn suffix(&self) -> &'static str {
         match (self.no_newline, self.op) {
-            (true, Op::Removed | Op::Added) => "\n     \\ no line break at the end of the file",
+            (true, Op::Removed | Op::Added) => "\n\\ no line break at the end of the file",
             _ => "",
         }
     }

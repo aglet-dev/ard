@@ -482,7 +482,7 @@ impl Differ<'_> {
             ),
         };
         let header = format!(
-            "{} | {files} | {}\n",
+            "{} | {files}{}\n",
             self.title(),
             truncation_note(cut.first.is_some())
         );
@@ -576,7 +576,7 @@ impl Differ<'_> {
             _ => format!("files {}-{shown} of {total}{}", skip + 1, sums.note()),
         };
         let header = format!(
-            "{} | {range} | overview | {}\n",
+            "{} | {range} | overview{}\n",
             self.title(),
             truncation_note(shown < total)
         );
@@ -661,12 +661,8 @@ impl Differ<'_> {
             self.notes(0)
                 .map(|notes| elide_middle(&notes, MAX_NOTE).into_owned()),
         );
-        cells.extend([
-            self.title(),
-            range,
-            truncation_note(last < total).to_owned(),
-        ]);
-        let header = cells.join(" | ") + "\n";
+        cells.extend([self.title(), range]);
+        let header = cells.join(" | ") + truncation_note(last < total) + "\n";
         data.remaining = total - last;
         let first = shown.first().map(|symbol| symbol.name.clone());
         file.symbols = Some(shown);
@@ -755,10 +751,10 @@ impl Differ<'_> {
                     skip + 1
                 ));
             }
-            (None, 0) => {}
+            (None, shown) if shown == total => {}
             (None, _) => cells.push(format!("lines {}-{last} of {total}", skip + 1)),
         }
-        cells.push(truncation_note(is_truncated).to_owned());
+        let header = cells.join(" | ") + truncation_note(is_truncated) + "\n";
         lines::push(&mut body, &page.hunks);
         data.remaining = total - last;
         let path = self.shown_path(&change.path);
@@ -772,7 +768,7 @@ impl Differ<'_> {
         let is_unread = change.is_untracked
             && !has_patch
             && self.resolved.places.on_disk(&change.path).is_file();
-        let mut diff = Self::result(self, data, cells.join(" | ") + "\n", body);
+        let mut diff = Self::result(self, data, header, body);
         diff.is_truncated = is_truncated;
         if is_stopped {
             diff.hints.push(Hint {

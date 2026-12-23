@@ -11,7 +11,8 @@ use ard::config::{self, Config, OnInvalid, Overrides};
 use ard::diff;
 use ard::model::{Envelope, Error, ErrorCode, ExitCode};
 use ard::outline;
-use ard::reader::{self, Selection};
+use ard::places::{self, Place};
+use ard::reader::{self, Selection, Span};
 use ard::search::{self, Query};
 use ard::shim::{self, install};
 use ard::similar;
@@ -48,10 +49,16 @@ const PLANNED: [&str; 3] = ["batch", "pack", "mcp"];
     after_help = "\
         Which command to use:\n  \
           ard search PATTERN [PATH]  find where something is; 'foo|bar' finds either word\n  \
+          ard search PATTERN -W      find it and print the functions it is in, whole\n  \
           ard outline FILE           see what a source file defines, with line numbers\n  \
           ard symbol FILE NAME       get one function or type whole, by its name\n  \
           ard read FILE -s 40 -e 80  read other lines, or files that are not source code\n  \
+          ard read a.rs:10-40,80-95 b.rs c.rs:200-   read several places at once\n  \
           ard diff                   see what changed in a git or jj repository\n\n\
+        One command for several places is shorter than several commands. Use -W for a name\n\
+        with few matches; if there may be many, search without it first.\n\n\
+        Each line of code is printed as its number, a tab and the code. A mark after the\n\
+        number tells a match (:), an added (+) or a removed line (-).\n\n\
         In a long source file, take the outline first, then only the symbols you need,\n\
         instead of reading all of it. Functions of 100 lines or more are listed with their\n\
         larger parts, marked 'block', so that you can read one of these.\n\n\
@@ -82,12 +89,16 @@ struct Cli {
 
 #[derive(clap::Subcommand)]
 enum Command {
-    /// Print lines of a text file, numbered
+    /// Print lines of text files, numbered
     #[command(after_help = "\
+        Several places can be read at once, and share one budget:\n  \
+          ard read a.rs:10-40,80-95     two ranges of a file\n  \
+          ard read a.rs:10-40 b.rs c.rs:200-  a range, a whole file, and from line 200 on\n  \
+          ard read a.rs b.rs -n 30      the first 30 lines of each\n\n\
         Output that does not fit the budget ends with the command that continues it.\n\
         Files that are not UTF-8 or UTF-16 with a byte order mark are decoded with a\n\
-        guessed encoding, which the header names. Invalid bytes in UTF-8 text are\n\
-        replaced by U+FFFD and counted in the header. Binary files are refused.")]
+        guessed encoding, which the first line names. Invalid bytes in UTF-8 text are\n\
+        replaced by U+FFFD and counted in the first line. Binary files are refused.")]
     Read(ReadArgs),
 
     /// List the symbols of a source file
@@ -143,7 +154,12 @@ enum Command {
         exclude, hidden files, binary files and symbolic links are left out. Output that\n\
         does not fit the limits ends with the command that continues it. The first line\n\
         gives the total, as in 'matches 1-20 of 137 in 5 of 23 files': if far more is left\n\
-        than you want to read, search for something narrower or in a subdirectory.")]
+        than you want to read, search for something narrower or in a subdirectory.\n\n\
+        A ':' after the line number marks a match, where lines of context are shown, too.\n\n\
+        -W shows the function or type around each match, each one once. Of one with more\n\
+        than 100 lines, it shows the innermost block that is shorter, or else 3 lines on\n\
+        each side of the match, below a line such as '@@ function run, lines 40-310'.\n\
+        Outside of functions and in other files, it shows these 3 lines as well.")]
     Search(SearchArgs),
 
     /// Show what changed in a git or jj repository
@@ -158,8 +174,7 @@ enum Command {
         In git, revisions come first, as in 'git diff': A, A B, A..B or A...B. They can be\n\
         kept apart from the file with '--'. In jj, use -r, --from and --to, as in 'jj diff'.\n\
         In a repository of both, either form works.\n\n\
-        '+' and '-' follow the number of an added or removed line, '|' that of an unchanged\n\
-        one. Removed lines have their number in the old file, all others in the new one.\n\
+        '+' and '-' follow the number of an added or removed line. Removed lines have their number in the old file, all others in the new one.\n\
         Nothing is changed in the repository. The output is no patch: to apply or save a\n\
         change, use 'git diff' itself.")]
     Diff(DiffArgs),
@@ -207,8 +222,9 @@ enum Command {
 
 #[derive(clap::Args)]
 struct ReadArgs {
-    /// Path of a regular file
-    file: PathBuf,
+    /// Files, each with the lines to read if not all, as in a.rs:10-40,80-95
+    #[arg(required = true, value_name = "FILE[:LINES]")]
+    files: Vec<OsString>,
 
     /// First line [default: 1]
     #[arg(short, value_name = "START", value_parser = config::parse_limit)]
@@ -234,12 +250,17 @@ struct SearchArgs {
     /// Regular expression to look for
     pattern: String,
 
-    /// File or directory to search [default: the current directory]
-    path: Option<PathBuf>,
+    /// Files or directories to search [default: the current directory]
+    #[arg(value_name = "PATH")]
+    paths: Vec<PathBuf>,
 
-    /// Lines of context on each side of a match
-    #[arg(short = 'C', value_name = "N", default_value_t = 0)]
-    context: usize,
+    /// Print the whole function or type that each match is in
+    #[arg(short = 'W', long = "function-context")]
+    whole: bool,
+
+    /// Lines of context on each side of a match [default: 0, or 3 with -W]
+    #[arg(short = 'C', value_name = "N")]
+    context: Option<usize>,
 
     /// Ignore case
     #[arg(short)]
@@ -325,6 +346,7 @@ impl DiffArgs {
 }
 
 impl ReadArgs {
+    /// The lines given by options, which hold for every file.
     fn selection(&self) -> Selection {
         let start = self.start.map_or(1, NonZeroUsize::get);
         if let Some(col) = self.col {
@@ -335,6 +357,48 @@ impl ReadArgs {
         let end = self.end.map(NonZeroUsize::get);
         let end = end.or(self.limit.map(last_of));
         Selection::Lines { start, end }
+    }
+
+    fn places(&self) -> Result<Vec<Place>, Error> {
+        if self.files.iter().any(|file| file == "-") {
+            return Err(Error::new(
+                ErrorCode::Usage,
+                "standard input cannot be read; use './-' for a file called '-'",
+            ));
+        }
+        let mut places: Vec<Place> = self.files.iter().map(|arg| Place::parse(arg)).collect();
+        if self.start.or(self.end).or(self.limit).is_none() {
+            return Ok(places);
+        }
+        match self.selection() {
+            Selection::Lines { start, end } => places::apply(&mut places, Span { start, end })?,
+            _ if places.len() == 1 && places[0].spans.is_empty() => {}
+            _ => {
+                return Err(Error::new(
+                    ErrorCode::Usage,
+                    "--col reads one line of one file, given with -s",
+                ));
+            }
+        }
+        Ok(places)
+    }
+}
+
+/// What a command prints, and its exit code.
+struct Output {
+    stdout: Vec<u8>,
+    /// What went wrong while the rest worked.
+    stderr: String,
+    code: ExitCode,
+}
+
+impl From<Vec<u8>> for Output {
+    fn from(stdout: Vec<u8>) -> Self {
+        Self {
+            stdout,
+            stderr: String::new(),
+            code: ExitCode::Success,
+        }
     }
 }
 
@@ -373,25 +437,75 @@ fn main() -> std::process::ExitCode {
         },
     };
     let code = match result {
-        Ok(output) => emit(io::stdout(), output, ExitCode::Success),
+        Ok(output) => match emit(io::stdout(), output.stdout, output.code) {
+            code if output.stderr.is_empty() => code,
+            code => emit(io::stderr(), output.stderr, code),
+        },
         Err(failure) => report_failure(failure, json),
     };
     code.into()
 }
 
-fn run(cli: &Cli, name: Option<&'static str>) -> Result<Vec<u8>, Failure> {
+fn run(cli: &Cli, name: Option<&'static str>) -> Result<Output, Failure> {
     if let Command::Symbol {
         file,
         name: symbol,
         line,
     } = &cli.command
     {
-        return print_symbol(cli, file, symbol, *line);
+        return print_symbol(cli, file, symbol, *line).map(Output::from);
     }
     if let Command::Diff(args) = &cli.command {
-        return print_diff(cli, args);
+        return print_diff(cli, args).map(Output::from);
     }
-    answer(cli).map_err(|error| Failure::new(name, error))
+    let output = match &cli.command {
+        Command::Read(args) => print_places(cli, args),
+        _ => answer(cli).map(Output::from),
+    };
+    output.map_err(|error| Failure::new(name, error))
+}
+
+fn print_places(cli: &Cli, args: &ReadArgs) -> Result<Output, Error> {
+    let (config, limits) = (cli.config()?, cli.limits());
+    let places = args.places()?;
+    if let [place] = &places[..]
+        && place.spans.len() <= 1
+    {
+        // One range of one file is the plain case.
+        let selection = match place.spans[..] {
+            [Span { start, end }] => Selection::Lines { start, end },
+            _ => args.selection(),
+        };
+        let reading = reader::read(&place.path, selection, &config)?;
+        return Ok(Output::from(if cli.json {
+            json_line(&reading.to_envelope(&place.path, &limits))
+        } else {
+            reading.to_text(&place.path, &limits).into()
+        }));
+    }
+    let readings = places::read(&places, &config);
+    let errors: Vec<String> = readings
+        .errors()
+        .map(|error| format!("error: {error}\n"))
+        .collect();
+    let code = if errors.is_empty() {
+        ExitCode::Success
+    } else {
+        ExitCode::Error
+    };
+    Ok(if cli.json {
+        Output {
+            stdout: (readings.to_json(&limits) + "\n").into(),
+            stderr: String::new(),
+            code,
+        }
+    } else {
+        Output {
+            stdout: readings.to_text(&limits).into(),
+            stderr: errors.concat(),
+            code,
+        }
+    })
 }
 
 impl Cli {
@@ -466,21 +580,6 @@ fn print_diff(cli: &Cli, args: &DiffArgs) -> Result<Vec<u8>, Failure> {
 fn answer(cli: &Cli) -> Result<Vec<u8>, Error> {
     let limits = cli.limits();
     match &cli.command {
-        Command::Read(args) => {
-            let config = cli.config()?;
-            if args.file == Path::new("-") {
-                return Err(Error::new(
-                    ErrorCode::Usage,
-                    "standard input cannot be read; use './-' for a file called '-'",
-                ));
-            }
-            let reading = reader::read(&args.file, args.selection(), &config)?;
-            Ok(if cli.json {
-                json_line(&reading.to_envelope(&args.file, &limits))
-            } else {
-                reading.to_text(&args.file, &limits).into()
-            })
-        }
         Command::Outline { file, skip } => {
             // The process ends soon, which frees the syntax tree at once.
             let listing = ManuallyDrop::new(outline::outline(file, *skip, &cli.config()?)?);
@@ -490,7 +589,9 @@ fn answer(cli: &Cli) -> Result<Vec<u8>, Error> {
                 listing.to_text(file, &limits).into()
             })
         }
-        Command::Symbol { .. } | Command::Diff(_) => unreachable!("run() handles it"),
+        Command::Read(_) | Command::Symbol { .. } | Command::Diff(_) => {
+            unreachable!("run() handles it")
+        }
         Command::Search(args) => {
             let limits = Overrides {
                 max_matches: args.max_matches,
@@ -498,7 +599,7 @@ fn answer(cli: &Cli) -> Result<Vec<u8>, Error> {
             };
             let env = |name: &str| std::env::var_os(name);
             let config = Config::resolve(&limits, OnInvalid::Reject, env)?;
-            if args.path.as_deref() == Some(Path::new("-")) {
+            if args.paths.iter().any(|path| path == Path::new("-")) {
                 return Err(Error::new(
                     ErrorCode::Usage,
                     "standard input cannot be searched; use './-' for a file called '-'",
@@ -506,8 +607,11 @@ fn answer(cli: &Cli) -> Result<Vec<u8>, Error> {
             }
             let query = Query {
                 pattern: args.pattern.clone(),
-                path: args.path.clone(),
-                context: args.context,
+                paths: args.paths.clone(),
+                context: args
+                    .context
+                    .unwrap_or_else(|| Query::default_context(args.whole)),
+                whole: args.whole,
                 ignore_case: args.ignore_case,
                 fixed: args.fixed,
                 skip: args.skip,
@@ -625,7 +729,13 @@ fn wants_json(args: &[OsString]) -> bool {
 
 /// Handles clap's early exits: `--help`, `--version` and usage errors.
 fn report_parse_error(error: &clap::Error, command: Option<&'static str>, json: bool) -> ExitCode {
-    let text = error.render().to_string();
+    let mut text = error.render().to_string();
+    if command == Some("read") && text.contains("cannot be used multiple times") {
+        let hint =
+            "\n\n  tip: to read several places at once, use 'ard read a.rs:10-40,80-95 b.rs:5-9'";
+        let end = text.find("\n\n").unwrap_or(text.len());
+        text.insert_str(end, hint);
+    }
     if !error.use_stderr() {
         return emit(io::stdout(), &text, ExitCode::Success);
     }

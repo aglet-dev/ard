@@ -102,10 +102,10 @@ impl<'a> Reader<'a> {
     assert_eq!(
         stdout(&dir, &["outline", "a.rs"]),
         "\
-a.rs | rust | symbols 1-3 of 3 | 14 lines | utf-8 | not truncated
-      1-5 | struct Reader | pub struct Reader<'a>
-     7-14 | impl Reader | impl<'a> Reader<'a>
-     9-13 |   method Reader::open | pub fn open( path: &'a str, ) -> Self
+a.rs | 14 lines | 3 symbols
+1-5\tstruct Reader | pub struct Reader<'a>
+7-14\timpl Reader | impl<'a> Reader<'a>
+9-13\t  method Reader::open | pub fn open( path: &'a str, ) -> Self
 "
     );
     assert_eq!(
@@ -199,11 +199,7 @@ fn text_and_json_stop_at_the_same_symbol_within_the_budget() {
             ];
             let json = run(&dir, &args);
             let text = stdout(&dir, &args);
-            let is_body = |line: &&str| {
-                line.as_bytes()[..9]
-                    .iter()
-                    .all(|byte| b" 0123456789-".contains(byte))
-            };
+            let is_body = |line: &&str| line.contains('\t');
             let body: Vec<&str> = text.lines().skip(1).filter(is_body).collect();
             assert_eq!(body.len(), listed(&json).len(), "{args:?}");
             let chars: usize = body.iter().map(|line| line.chars().count() + 1).sum();
@@ -241,7 +237,7 @@ fn a_cut_signature_is_completed_without_reading_the_function() {
     fs::write(dir.join("a.kt"), source).unwrap();
 
     let text = stdout(&dir, &["outline", "a.kt"]);
-    let header = "a.kt | kotlin | symbols 1-4 of 4 | 128 lines | utf-8 | 2 signatures cut\n";
+    let header = "a.kt | 128 lines | 4 symbols | 2 signatures cut\n";
     assert!(text.starts_with(header), "{text}");
     let hints = "\nfull signature: ard read a.kt -s 4 -e 13\nother cut signatures: lines 67-76\n";
     assert!(text.ends_with(hints), "{text}");
@@ -313,7 +309,7 @@ fn a_cut_signature_on_one_line_is_completed_up_to_its_end() {
     assert_eq!(command, expected);
     let read = stdout(&dir, &expected);
     assert!(
-        read.contains(&format!("| {signature}... [truncated ")),
+        read.contains(&format!("\t{signature}... [truncated ")),
         "{read}"
     );
 
@@ -336,7 +332,7 @@ fn blocks(name: &str, source: &str) -> Vec<String> {
     fs::write(dir.join(name), source).unwrap();
     let text = stdout(&dir, &["outline", name, "--max-chars", "100000"]);
     let blocks = text.lines().filter(|line| line.contains("block | "));
-    blocks.map(|line| line.trim_start().to_owned()).collect()
+    blocks.map(str::to_owned).collect()
 }
 
 const COMPOSE: &str = "\
@@ -382,14 +378,14 @@ fn a_long_function_is_listed_with_its_parts() {
     assert_eq!(
         blocks("a.kt", &source),
         [
-            "4-17 |   block | LaunchedEffect(state.id)",
-            "32-114 |   block | Scaffold",
-            "33-46 |     block | topBar",
-            "48-113 |     block | LazyColumn(state = list)",
-            "49-62 |       block | items(state.messages)",
-            "115-128 |   block | if (state.isOpen)",
-            "128-141 |   block | else if (state.isNew)",
-            "141-154 |   block | else",
+            "4-17\t  block | LaunchedEffect(state.id)",
+            "32-114\t  block | Scaffold",
+            "33-46\t    block | topBar",
+            "48-113\t    block | LazyColumn(state = list)",
+            "49-62\t      block | items(state.messages)",
+            "115-128\t  block | if (state.isOpen)",
+            "128-141\t  block | else if (state.isNew)",
+            "141-154\t  block | else",
         ]
     );
     let json = outline_of("b.kt", &source);
@@ -463,8 +459,8 @@ struct A: View {
 ";
     let swift = blocks("a.swift", &filled(swift));
     let expected = [
-        "4-55 |     block | VStack",
-        "57-108 |     block | .sheet(isPresented: $isOpen)",
+        "4-55\t    block | VStack",
+        "57-108\t    block | .sheet(isPresented: $isOpen)",
     ];
     assert_eq!(swift, expected);
 
@@ -572,7 +568,7 @@ fn syntax_errors_leave_the_other_symbols() {
     fs::write(dir.join("a.rs"), "fn a() {}\nfn (").unwrap();
     let text = stdout(&dir, &["outline", "a.rs"]);
     assert!(
-        text.contains("| partial: could not parse line 2 |"),
+        text.contains(" | partial: could not parse line 2\n"),
         "{text}"
     );
 }
