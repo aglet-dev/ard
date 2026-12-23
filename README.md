@@ -3,8 +3,8 @@
 Agent Read: a command-line tool that lets AI agents read code within a fixed
 character budget.
 
-**Status: early release.** `ard read`, `outline`, `symbol`, `search` and the
-shims work. `batch`, `pack` and `mcp` are planned: they report that they are not
+**Status: early release.** `ard read`, `outline`, `symbol`, `search`, `diff` and
+the shims work. `batch`, `pack` and `mcp` are planned: they report that they are not
 implemented and exit with code 2.
 
 ## Installing
@@ -208,6 +208,88 @@ next: ard search 'fn admit' src -C 1 -m 2 --skip 2
 - In Git Bash on Windows, a pattern that starts with `/` is turned into a Windows
   path before `ard` sees it. Write `[/]api` for `/api`.
 
+## Changes
+
+`ard diff` shows what changed in a git or jj repository. A change that fits the
+budget is printed whole. Of a larger one, each file gets one line first, with the
+functions and types that changed in it:
+
+```console
+$ ard diff v0.2.0 v0.3.0
+v0.2.0 to v0.3.0 | files 1-23 of 23, +2287 -262 | overview | not truncated
+...
+      +49 -0 | queries/kotlin.scm | new
+      +7 -15 | src/encoding.rs | decode, -decode_while
+      +11 -1 | src/language.rs | Language, Language::ALL, Language::of, Language::name, Language::definition
+       +4 -3 | src/symbol.rs | without_secondary
+...
+one file: ard diff v0.2.0 v0.3.0 -- src/encoding.rs
+one symbol: ard diff v0.2.0 v0.3.0 -- src/encoding.rs decode
+```
+
+`+` marks a symbol that is new, `-` one that is gone. From there, ask for one file,
+or for one function or type in it:
+
+```console
+$ ard diff v0.2.0 v0.3.0 -- src/symbol.rs without_secondary
+src/symbol.rs | function without_secondary | +4 -3 | v0.2.0 to v0.3.0 | lines 1-14 of 14 | not truncated
+@@
+ 228 - /// Leaves out what only goes along with another match: the impl blocks and the
+ 229 - /// constructors of a type, and declarations of something that is defined.
+ 228 + /// Leaves out what only goes along with another match: the impl blocks, the
+ 229 + /// extensions and the constructors of a type, and declarations of something that is defined.
+ 230 | fn without_secondary<'a>(matches: &[&'a Symbol]) -> Vec<&'a Symbol> {
+ 231 +     let is_addition = |symbol: &Symbol| matches!(symbol.kind, Kind::Impl | Kind::Extension);
+ 232 |     let is_secondary = |symbol: &Symbol| {
+ 233 |         let owner = symbol.name.rsplit_once("::");
+ 234 |         matches.iter().any(|other| {
+ 234 -             (symbol.kind == Kind::Impl && other.kind != Kind::Impl)
+ 235 +             (is_addition(symbol) && !is_addition(other))
+ 236 |                 || (symbol.is_declaration && !other.is_declaration && other.name == symbol.name)
+ 237 |                 || owner.is_some_and(|(owner, name)| {
+ 238 |                     other.name == owner && owner.rsplit("::").next() == Some(name)
+```
+
+The number before `+` and `|` is that of the line in the new file, the one before
+`-` that in the old file. `@@` starts a new place and names the function it is in.
+
+| Command | Shows |
+| :-- | :-- |
+| `ard diff` | Every change since the last commit |
+| `ard diff FILE` | One file, or what is below a directory |
+| `ard diff FILE NAME` | One function or type, named as for `ard symbol` |
+| `ard diff FILE --stat` | Every function and type that changed in the file |
+| `ard diff --stat` | An overview, even if the whole change would fit |
+| `ard diff A`, `A B`, `A..B`, `A...B` | In git: other revisions, as in `git diff` |
+| `ard diff --staged` | In git: only what is staged |
+| `ard diff -r REVSET`, `--from A --to B` | In jj: other revisions, as in `jj diff` |
+
+- **The plain command shows all uncommitted changes**: staged, not staged, and files
+  that are not tracked yet and not ignored. That is what `jj diff` does, and more
+  than `git diff`, which leaves out staged changes and new files. An overview gives
+  its sums without the untracked files, because it does not read all of them.
+- **In a repository of both git and jj**, revisions of either can be given: `-r`,
+  `--from` and `--to` go to jj, anything else to git. The plain command asks git, as
+  both see the same change. It asks jj if the working copy is a merge or its parent
+  has a conflict, which git cannot represent.
+- **Nothing in the repository changes that you can see.** jj normally records the
+  working copy in its operation log whenever it runs. `ard` tells it not to, which
+  takes jj 0.41 or newer. jj still stores the snapshot itself as unused objects, until
+  `jj util gc` removes them. After a commit made with git, jj wants to take that in
+  first: `ard diff -r` then asks you to run `jj status` once.
+- Files come from git or jj, with their rules for renames, line endings, filters and
+  binary files. Settings such as `diff.external` or `diff.noprefix` have no effect.
+- A renamed file is found by either name. A new permission, a symbolic link, a
+  submodule, a conflict and changed line breaks are named after the counts. A `␍`
+  marks a carriage return where only some of the changed lines have one.
+- Text that is not UTF-8 is decoded as `ard read` does.
+- A changed line over the line limit is shown from shortly before the first
+  difference. `--skip N --col N` reads it on.
+- Symbols come from both versions of the file, so a deleted function is found, too.
+  `partial` means that a version has syntax errors, and that symbols may be missing.
+- The output is no patch. To save or apply a change, use `git diff` itself. That is
+  also why there is no shim for `git`.
+
 ## Shims
 
 Agents reach for `cat`, `sed`, `head`, `tail` and `grep` by habit. The shims
@@ -285,3 +367,6 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 cargo test --release --locked --test performance -- --ignored --nocapture --test-threads=1
 ```
+
+Some tests of `ard diff` need jj, and are left out with a message where it is
+missing.

@@ -15,6 +15,7 @@ use crate::reader::plural;
 /// Shown for a `\r` at the end of a line where only some lines have one.
 const CARRIAGE_RETURN: char = '\u{240D}';
 const MAX_LABEL: usize = 200;
+const HUNK_MARK: &str = "@@";
 
 /// Lines that follow each other in the file.
 #[derive(Debug, Serialize)]
@@ -24,6 +25,15 @@ pub struct Hunk {
     pub lines: Vec<Line>,
     #[serde(skip)]
     label: String,
+}
+
+impl Hunk {
+    /// Leaves out a name that the header gives already.
+    pub fn forget_name(&mut self, name: &str) {
+        if self.symbol.as_deref() == Some(name) {
+            self.label.truncate(HUNK_MARK.len());
+        }
+    }
 }
 
 impl Serialize for Op {
@@ -245,11 +255,11 @@ fn open_hunk(patch: &FilePatch, outlines: Option<&Outlines>, rest: &[Selected]) 
     });
     let label = match symbol {
         Some(symbol) => format!(
-            "@@ {} {}",
+            "{HUNK_MARK} {} {}",
             symbol.kind.name(),
             elide_middle(&symbol.name, MAX_LABEL)
         ),
-        None => "@@".to_owned(),
+        None => HUNK_MARK.to_owned(),
     };
     Hunk {
         symbol: symbol.map(|symbol| symbol.name.clone()),

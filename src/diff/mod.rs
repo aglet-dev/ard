@@ -11,6 +11,7 @@ mod patch;
 mod touched;
 mod vcs;
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -39,7 +40,9 @@ const CONTEXT: usize = 3;
 /// Header and hints share 500 characters.
 const MAX_HEADER_TITLE: usize = 100;
 const MAX_HEADER_NAME: usize = 120;
+const MAX_NOTE: usize = 150;
 const MAX_SUGGESTIONS: usize = 5;
+const MAX_DIRECTORIES: usize = 8;
 /// Files that are read at a time while the overview grows.
 const FILES_AT_ONCE: usize = 48;
 /// The least that a changed line takes in the output.
@@ -86,6 +89,15 @@ pub struct DiffData {
     pub skipped: usize,
     pub remaining: usize,
     pub files: Vec<FileData>,
+    /// Where the files are, if an overview does not hold all of them.
+    pub directories: Vec<Directory>,
+}
+
+/// Can stand in place of a file, to see only what changed below it.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Directory {
+    pub path: String,
+    pub files: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -401,6 +413,7 @@ impl Differ<'_> {
             skipped: self.query.skip,
             remaining: 0,
             files: Vec::new(),
+            directories: Vec::new(),
         }
     }
 
@@ -550,6 +563,14 @@ impl Differ<'_> {
         }
         let shown = skip + data.files.len();
         data.remaining = total - shown;
+        if shown < total {
+            data.directories = directories(&self.changes);
+            for directory in &mut data.directories {
+                let path = self.shown_path(Path::new(&directory.path));
+                directory.path = path.to_string_lossy().into_owned();
+            }
+        }
+        let note = directories_note(&data.directories);
         let range = match data.files.len() {
             0 => "no changes".to_owned(),
             _ => format!("files {}-{shown} of {total}{}", skip + 1, sums.note()),
@@ -560,6 +581,7 @@ impl Differ<'_> {
             truncation_note(shown < total)
         );
         let mut diff = Self::result(self, data, header, body);
+        diff.note = note;
         if shown < total {
             diff.is_truncated = true;
             diff.hints.push(Hint {
@@ -636,7 +658,7 @@ impl Differ<'_> {
         cells.extend(counts(&file));
         cells.extend(
             self.notes(0)
-                .map(|notes| elide_middle(&notes, 150).into_owned()),
+                .map(|notes| elide_middle(&notes, MAX_NOTE).into_owned()),
         );
         cells.extend([
             self.title(),
@@ -705,7 +727,7 @@ impl Differ<'_> {
         }
         cells.extend(
             self.notes(0)
-                .map(|notes| elide_middle(&notes, 150).into_owned()),
+                .map(|notes| elide_middle(&notes, MAX_NOTE).into_owned()),
         );
         cells.push(self.title());
 
@@ -717,6 +739,11 @@ impl Differ<'_> {
             }
             Some(col) => lines::rest_of_line(patch, outlines, &selected, skip, col, self.config)?,
         };
+        if let Some(symbol) = &symbol {
+            for hunk in &mut page.hunks {
+                hunk.forget_name(&symbol.name);
+            }
+        }
         let last = skip + page.shown;
         let is_stopped = query.col.is_none() && last < total;
         let is_truncated = is_stopped || page.long.first.is_some();
@@ -952,7 +979,7 @@ impl Differ<'_> {
             notes.extend(lines::line_break_note(patch).map(str::to_owned));
         }
         if outlines.is_some_and(Outlines::is_partial) {
-            notes.push("partial: syntax errors".to_owned());
+            notes.push("partial".to_owned());
         }
         (!notes.is_empty()).then(|| notes.join(", "))
     }
@@ -1065,6 +1092,46 @@ fn fit_names(names: &[String], max_chars: usize) -> (Vec<&str>, usize) {
     }
     let more = names.len() - fitted.len();
     (fitted, more)
+}
+
+/// The directories that part the changed files, the one with most files first.
+fn directories(changes: &[Change]) -> Vec<Directory> {
+    let parents = changes.iter().filter_map(|change| change.path.parent());
+    let common = parents.reduce(|common, parent| {
+        let shared = common.ancestors().find(|dir| parent.starts_with(dir));
+        shared.unwrap_or(Path::new(""))
+    });
+    let common = common.unwrap_or(Path::new(""));
+    let mut files: BTreeMap<PathBuf, usize> = BTreeMap::new();
+    for change in changes {
+        let below = change.path.strip_prefix(common).unwrap_or(&change.path);
+        let mut parts = below.components();
+        if let (Some(first), Some(_)) = (parts.next(), parts.next()) {
+            *files.entry(common.join(first)).or_default() += 1;
+        }
+    }
+    let mut directories: Vec<Directory> = files
+        .into_iter()
+        .map(|(path, files)| Directory {
+            path: path.to_string_lossy().into_owned(),
+            files,
+        })
+        .collect();
+    directories.sort_by_key(|directory| std::cmp::Reverse(directory.files));
+    directories.truncate(MAX_DIRECTORIES);
+    directories
+}
+
+fn directories_note(directories: &[Directory]) -> Option<String> {
+    let names: Vec<String> = directories
+        .iter()
+        .map(|directory| {
+            let path = label(Path::new(&directory.path));
+            format!("{path} ({})", plural(directory.files, "file"))
+        })
+        .collect();
+    let (names, _) = fit_names(&names, MAX_NOTE);
+    (!names.is_empty()).then(|| format!("most in: {}", names.join(", ")))
 }
 
 /// `  +12 -3 |       100-150 | method Reader::open`
@@ -1192,6 +1259,35 @@ mod tests {
         assert_eq!(note(0, 0o120000), "symbolic link");
         assert_eq!(note(0o160000, 0o160000), "submodule");
         assert_eq!(note(0, 0o040000), "submodule");
+    }
+
+    #[test]
+    fn directories_start_where_the_paths_part() {
+        let change = |path: &str| Change {
+            status: Status::Modified,
+            path: path.into(),
+            old_path: path.into(),
+            old_mode: 0,
+            new_mode: 0,
+            counts: None,
+            is_binary: false,
+            is_conflict: false,
+            is_untracked: false,
+        };
+        let of = |paths: &[&str]| {
+            let changes: Vec<Change> = paths.iter().map(|path| change(path)).collect();
+            directories_note(&directories(&changes)).unwrap_or_default()
+        };
+        assert_eq!(
+            of(&["src/a/x", "src/b/x", "src/b/c/y", "src/z"]),
+            "most in: src/b (2 files), src/a (1 file)"
+        );
+        assert_eq!(
+            of(&["src/a", "tests/a"]),
+            "most in: src (1 file), tests (1 file)"
+        );
+        assert_eq!(of(&["src/a", "src/b"]), "");
+        assert_eq!(of(&[]), "");
     }
 
     #[test]

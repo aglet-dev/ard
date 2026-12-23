@@ -329,7 +329,7 @@ fn one_function_shows_only_its_own_lines() {
         repo.diff(&["a.rs", "open"]),
         "\
 a.rs | method Reader::open | +1 -1 | uncommitted changes | lines 1-4 of 4 | not truncated
-@@ method Reader::open
+@@
    9 |     fn open(&self) -> usize {
    9 -         1
   10 +         2
@@ -445,6 +445,10 @@ fn following_the_next_commands_shows_every_line_once() {
         repo.write(&format!("many/f{n:02}.txt"), "x\n");
     }
     let pages = repo.follow(&["--max-chars", "700"]);
+    assert_eq!(
+        pages[0]["data"]["directories"],
+        json!([{"path": "many", "files": 60}])
+    );
     let paths: Vec<String> = pages
         .iter()
         .flat_map(|page| files(page).into_iter().map(|file| file.0.to_owned()))
@@ -696,10 +700,16 @@ fn paths_are_those_of_the_current_directory() {
 #[test]
 fn settings_of_the_user_do_not_change_the_output() {
     let repo = Repo::git("settings");
-    repo.write("a \"b\" 漢.rs", OLD);
+    // Windows does not allow quotes in names.
+    let name = if cfg!(windows) {
+        "a b 漢.rs"
+    } else {
+        "a \"b\" 漢.rs"
+    };
+    repo.write(name, OLD);
     repo.write("c.txt", "1\n\n2\n");
     repo.commit();
-    repo.write("a \"b\" 漢.rs", NEW);
+    repo.write(name, NEW);
     repo.write("c.txt", "1\n\n3\n");
     let plain = repo.diff(&[]);
     for (name, value) in [
@@ -844,6 +854,7 @@ fn json_has_the_documented_fields() {
                         ],
                     }],
                 }],
+                "directories": [],
             },
             "truncated": false, "next": null, "error": null,
         })
