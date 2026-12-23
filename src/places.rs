@@ -36,7 +36,7 @@ impl Place {
             spans: Vec::new(),
         };
         let bytes = arg.as_encoded_bytes();
-        let Some(colon) = bytes.iter().rposition(|byte| is_separator(*byte)) else {
+        let Some(colon) = bytes.iter().rposition(|byte| *byte == b':') else {
             return whole;
         };
         let spans = std::str::from_utf8(&bytes[colon + 1..]).ok();
@@ -49,7 +49,7 @@ impl Place {
         // SAFETY: the text is split right before an ASCII character.
         let path = unsafe { OsStr::from_encoded_bytes_unchecked(&bytes[..colon]) };
         Self {
-            path: path.into(),
+            path: from_git_bash(path),
             spans,
         }
     }
@@ -71,10 +71,17 @@ impl Place {
     }
 }
 
-/// Git Bash takes `/c/a.rs:10-20` for a list of paths, and passes it on as
-/// `C:\a.rs;10-20`.
-fn is_separator(byte: u8) -> bool {
-    byte == b':' || (cfg!(windows) && byte == b';')
+/// Git Bash turns `/c/a.rs` into a Windows path before a program sees it, but
+/// not `/c/a.rs:10-20`.
+fn from_git_bash(path: &OsStr) -> PathBuf {
+    if cfg!(windows)
+        && let Some([b'/', drive, b'/', ..]) = path.as_encoded_bytes().get(..3)
+        && drive.is_ascii_alphabetic()
+        && let Some(text) = path.to_str()
+    {
+        return format!("{}:{}", char::from(*drive), &text[2..]).into();
+    }
+    path.into()
 }
 
 /// `None` if this is something else, which may be part of a file name.

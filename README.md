@@ -145,6 +145,7 @@ src/lib.rs:1-3 of 21
   fields that `data` has for one file, or an `error`, or `"skipped": true` if the
   budget was spent before.
 - An existing file whose name looks like `a.rs:40` is read whole.
+- PowerShell splits arguments at commas, so `'a.rs:10-40,80-95'` needs quotes there.
 
 ## Outlines and symbols
 

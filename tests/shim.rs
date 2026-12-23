@@ -1100,7 +1100,7 @@ fn native_programs_use_the_shims_too() {
     tail.wait().unwrap();
 }
 
-/// Git Bash rewrites arguments that look like its own paths, as these do.
+/// Git Bash rewrites arguments that look like its own paths, but not these.
 #[test]
 fn places_with_absolute_paths_work_in_every_shell() {
     let sandbox = Sandbox::new("places");

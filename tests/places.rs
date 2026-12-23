@@ -173,8 +173,16 @@ fn all_places_share_one_budget_and_the_next_command_has_the_rest() {
     assert_eq!(
         hints,
         [
-            "next: ard read 'c d.rs:90-' a.rs:1-3,20- missing b.txt --max-chars 131",
-            "outline: ard outline 'c d.rs'",
+            if cfg!(windows) {
+                r#"next: ard read "c d.rs:90-" "a.rs:1-3,20-" missing b.txt --max-chars 131"#
+            } else {
+                "next: ard read 'c d.rs:90-' a.rs:1-3,20- missing b.txt --max-chars 131"
+            },
+            if cfg!(windows) {
+                r#"outline: ard outline "c d.rs""#
+            } else {
+                "outline: ard outline 'c d.rs'"
+            },
         ],
         "{shown}"
     );
