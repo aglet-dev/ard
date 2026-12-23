@@ -117,7 +117,7 @@ jobs:
           test -s "$NAME/README.md"
           "$NAME/ard" shims shims
           "$NAME/ard" exec --shims shims -- "$BASH" -c "head -n 3 '$NAME/README.md'" | tee output
-          grep -q '| lines 1-3 of ' output
+          grep -q 'README.md:1-3 of ' output
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.NAME }}
