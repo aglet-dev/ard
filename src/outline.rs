@@ -1,6 +1,7 @@
 //! Lists the symbols of a file within the budget.
 
 use std::fmt::Write;
+use std::ops::Range;
 use std::path::Path;
 
 use serde::Serialize;
@@ -8,6 +9,7 @@ use tree_sitter::Tree;
 
 use crate::budget::{Budget, elide_middle};
 use crate::config::{Config, Overrides};
+use crate::errors::{Lines, list_lines};
 use crate::model::{Envelope, Error, ErrorCode};
 use crate::reader::{encoding_note, header_path, plural, truncation_note};
 use crate::resume::{Resume, command_line, json_args};
@@ -17,6 +19,8 @@ use crate::syntax::{self, Kind, Symbol};
 const MAX_INDENT: usize = 20;
 /// Longer names are shortened, also in JSON.
 const MAX_NAME: usize = 200;
+/// Of the signatures that were cut, so many are located below the outline.
+const MAX_CUT_SHOWN: usize = 8;
 
 /// The `data` object of `ard outline --json`.
 #[derive(Debug, Serialize)]
@@ -28,8 +32,11 @@ pub struct OutlineData {
     pub encoding_guessed: bool,
     /// Malformed byte sequences in the file. Each is read as U+FFFD.
     pub replacements: usize,
-    /// The file has syntax errors, so symbols may be missing.
+    /// The grammar did not understand all of the file, so symbols may be missing.
     pub partial: bool,
+    /// Where that is, up to 20 places.
+    pub unparsed: Vec<Lines>,
+    pub more_unparsed: usize,
     pub total_lines: usize,
     pub total_symbols: usize,
     /// Symbols left out before the first one here.
@@ -50,18 +57,22 @@ pub struct Entry {
     pub signature: String,
     /// Characters cut from the end of the signature.
     pub truncated_chars: usize,
+    /// Where to read the whole signature, if it was cut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signature_lines: Option<Lines>,
     /// The line of text output.
     #[serde(skip)]
     line: String,
-    #[serde(skip)]
-    is_cut: bool,
 }
 
 #[derive(Debug)]
 pub struct Listing {
     pub data: OutlineData,
-    /// Symbols that did not fit come first, then those with a cut line.
-    hidden: Vec<Resume>,
+    note: String,
+    /// The symbols that did not fit.
+    rest: Option<Resume>,
+    /// The first signature that was cut.
+    first_cut: Option<Resume>,
     /// Freeing it takes a tenth of the time of an outline, which a process
     /// that is about to end can save by forgetting the listing.
     _tree: Tree,
@@ -79,15 +90,18 @@ pub fn outline(path: &Path, skip: usize, config: &Config) -> Result<Listing, Err
         ));
     }
     let mut budget = Budget::new(config);
-    let symbols = entries(&source.symbols[skip..], &mut budget);
+    let symbols = entries(&source.symbols[skip..], &source.text, &mut budget);
     let shown = skip + symbols.len();
-    let not_reached = (shown < total).then_some(Resume::Symbols { skip: shown });
-    let cut = symbols.iter().filter(|entry| entry.is_cut);
-    let cut = cut.map(|entry| Resume::Line {
-        start: entry.start,
-        end: Some(entry.end),
+    let first_cut = symbols.iter().zip(&source.symbols[skip..]);
+    let mut first_cut = first_cut.filter_map(|(entry, symbol)| {
+        let lines = entry.signature_lines?;
+        let width = width_of(&source.text, &symbol.signature_range);
+        Some(Resume::Signature {
+            lines,
+            width: (width > config.max_line_len.get()).then_some(width),
+        })
     });
-    let hidden = not_reached.into_iter().chain(cut).collect();
+    let first_cut = first_cut.next();
     Ok(Listing {
         data: OutlineData {
             path: path.to_string_lossy().into_owned(),
@@ -95,28 +109,52 @@ pub fn outline(path: &Path, skip: usize, config: &Config) -> Result<Listing, Err
             encoding: source.encoding.name(),
             encoding_guessed: source.encoding.is_guessed(),
             replacements: source.replacements,
-            partial: source.is_partial,
+            partial: !source.unparsed.is_empty(),
+            unparsed: source.unparsed.lines.clone(),
+            more_unparsed: source.unparsed.more,
             total_lines: source.total_lines,
             total_symbols: total,
             skipped_symbols: skip,
             remaining_symbols: total - shown,
             symbols,
         },
-        hidden,
+        note: source.unparsed.header_note(),
+        rest: (shown < total).then_some(Resume::Symbols { skip: shown }),
+        first_cut,
         _tree: source.tree,
     })
+}
+
+/// Lines of a range of bytes.
+fn lines_of(text: &str, range: &Range<usize>) -> Lines {
+    let start = text[..range.start].matches('\n').count() + 1;
+    let end = start + text[range.clone()].matches('\n').count();
+    Lines { start, end }
+}
+
+/// How many characters of each line it takes to show all of the range.
+fn width_of(text: &str, range: &Range<usize>) -> usize {
+    let start = text[..range.start].rfind('\n').map_or(0, |at| at + 1);
+    let lines = text[start..range.end].lines();
+    let widths = lines.map(|line| line.chars().count());
+    widths.max().unwrap_or_default()
 }
 
 /// The symbols that fit. A symbol costs its line of text output, so that JSON
 /// stops at the same one.
 pub(crate) fn entries<'a>(
     symbols: impl IntoIterator<Item = &'a Symbol>,
+    text: &str,
     budget: &mut Budget,
 ) -> Vec<Entry> {
     let entry = |symbol: &Symbol| {
         let name = elide_middle(&symbol.name, MAX_NAME);
         let indent = 2 * symbol.depth.min(MAX_INDENT);
-        let label = format!("{:indent$}{} {name} | ", "", symbol.kind.name());
+        let label = match symbol.kind {
+            // Its line says more than its name.
+            Kind::Block => format!("{:indent$}block | ", ""),
+            kind => format!("{:indent$}{} {name} | ", "", kind.name()),
+        };
         let prefix = format!("{:>9} | ", format!("{}-{}", symbol.start, symbol.end));
         let whole = label.clone() + &symbol.signature;
         let shown = budget.admit(prefix.len(), &whole)?;
@@ -129,8 +167,10 @@ pub(crate) fn entries<'a>(
             depth: symbol.depth,
             signature: signature.to_owned(),
             truncated_chars: symbol.signature.chars().count() - signature.chars().count(),
+            // The value of a constant is no signature, and can be a lot of data.
+            signature_lines: (shown.truncated_chars > 0 && !symbol.kind.is_value())
+                .then(|| lines_of(text, &symbol.signature_range)),
             line: format!("{prefix}{}", shown.to_string().trim_end()),
-            is_cut: shown.truncated_chars > 0,
         })
     };
     symbols.into_iter().map_while(entry).collect()
@@ -156,47 +196,59 @@ impl Listing {
                 format!("symbols {first}-{} of {total}", first + count - 1)
             }
         };
-        let partial = if data.partial {
-            "partial: syntax errors | "
-        } else {
-            ""
-        };
         let mut out = format!(
-            "{} | {} | {range} | {} | {} | {partial}{}\n",
+            "{} | {} | {range} | {} | {} | {}{}\n",
             header_path(&data.path),
             data.language,
             plural(data.total_lines, "line"),
             encoding_note(&data.encoding, data.encoding_guessed, data.replacements),
-            truncation_note(!self.hidden.is_empty()),
+            self.note,
+            self.truncation_note(),
         );
         push_entries(&mut out, &data.symbols);
         self.push_hints(&mut out, path, limits);
         out
     }
 
-    /// Prints how to go on and how to read the first symbol with a cut line.
-    /// The others are marked in place and only counted here.
-    fn push_hints(&self, out: &mut String, path: &Path, limits: &Overrides) {
-        let mut cut_shown = false;
-        for (index, hidden) in self.hidden.iter().enumerate() {
-            if cut_shown {
-                let others = plural(self.hidden.len() - index, "more line");
-                let _ = writeln!(out, "cut at the same column: {others}");
-                break;
+    /// A cut signature does not make the outline incomplete.
+    fn truncation_note(&self) -> String {
+        let is_cut = |entry: &&Entry| entry.signature_lines.is_some();
+        match self.data.symbols.iter().filter(is_cut).count() {
+            count if count > 0 && self.rest.is_none() => {
+                format!("{} cut", plural(count, "signature"))
             }
-            let label = match hidden {
-                Resume::Line { start, .. } if index > 0 => format!("rest of {start}"),
-                _ => "next".to_owned(),
-            };
-            cut_shown = matches!(hidden, Resume::Line { .. });
-            if let Some(command) = command_line(&hidden.args(path, limits)) {
+            _ => truncation_note(self.rest.is_some()).to_owned(),
+        }
+    }
+
+    /// Prints how to go on and how to complete signatures. The first one gets a
+    /// command, of others only the lines are given.
+    fn push_hints(&self, out: &mut String, path: &Path, limits: &Overrides) {
+        let mut hint = |label: &str, resume: &Resume| {
+            if let Some(command) = command_line(&resume.args(path, limits)) {
                 let _ = writeln!(out, "{label}: {command}");
             }
+        };
+        if let Some(rest) = &self.rest {
+            hint("next", rest);
+        }
+        if let Some(first) = &self.first_cut {
+            hint("full signature", first);
+        }
+        let cut = self.data.symbols.iter();
+        let others: Vec<Lines> = cut
+            .filter_map(|entry| entry.signature_lines)
+            .skip(1)
+            .collect();
+        if !others.is_empty() {
+            let (shown, more) = others.split_at(others.len().min(MAX_CUT_SHOWN));
+            let lines = list_lines(shown, more.len());
+            let _ = writeln!(out, "other cut signatures: lines {lines}");
         }
     }
 
     pub fn to_envelope(&self, path: &Path, limits: &Overrides) -> Envelope<&OutlineData> {
-        let next = self.hidden.first().map(|next| next.args(path, limits));
+        let next = self.rest.as_ref().map(|next| next.args(path, limits));
         let envelope = Envelope::success("outline", &self.data);
         match next {
             Some(args) => envelope.truncated(json_args(&args)),

@@ -121,6 +121,8 @@ a.rs | rust | symbols 1-3 of 3 | 14 lines | utf-8 | not truncated
                 "encoding_guessed": false,
                 "replacements": 0,
                 "partial": false,
+                "unparsed": [],
+                "more_unparsed": 0,
                 "total_lines": 14,
                 "total_symbols": 3,
                 "skipped_symbols": 2,
@@ -209,39 +211,315 @@ fn text_and_json_stop_at_the_same_symbol_within_the_budget() {
                 max_chars == "1" || chars <= max_chars.parse().unwrap(),
                 "{text}"
             );
-            let next: Vec<&str> = json["next"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|arg| arg.as_str().unwrap())
-                .collect();
-            assert!(
-                text.contains(&format!("\nnext: {}\n", next.join(" "))),
-                "{text}"
-            );
+            let next = json["next"].as_array().map(|next| {
+                let args = next.iter().skip(1);
+                args.map(|arg| arg.as_str().unwrap().to_owned()).collect()
+            });
+            assert_eq!(command_after(&text, "next"), next);
+            assert_eq!(next.is_some(), json["data"]["remaining_symbols"] != 0);
             let outside = text.chars().count() - chars;
             assert!(outside <= 500, "{outside}");
         }
     }
 }
 
+/// The command behind a label in text output.
+fn command_after(text: &str, label: &str) -> Option<Vec<String>> {
+    let mut lines = text.lines();
+    let command = lines.find_map(|line| line.strip_prefix(&format!("{label}: ard ")))?;
+    Some(command.split(' ').map(str::to_owned).collect())
+}
+
 #[test]
-fn a_cut_signature_can_be_read_in_full() {
+fn a_cut_signature_is_completed_without_reading_the_function() {
     let dir = directory("outline_cut");
-    let parameter = "a_parameter_with_a_long_name: usize, ".repeat(20);
-    let source = format!("fn a() {{}}\nfn long({parameter}) {{}}\nfn b() {{}}\n");
-    fs::write(dir.join("a.rs"), source).unwrap();
-    let json = run(&dir, &["outline", "a.rs"]);
-    let symbols = json["data"]["symbols"].as_array().unwrap();
-    assert_eq!(symbols.len(), 3, "a cut line does not end the outline");
-    let cut = symbols[1]["truncated_chars"].as_u64().unwrap() as usize;
-    let shown = symbols[1]["signature"].as_str().unwrap().len();
-    assert_eq!(cut + shown, format!("fn long({parameter})").len());
-    assert_eq!(json["truncated"], true);
+    let parameters = "    a_parameter_with_a_long_name: (String) -> Unit,\n".repeat(8);
+    let body = "    println()\n".repeat(50);
+    let long =
+        |name: &str| format!("/** Doc. */\n@Composable\nfun {name}(\n{parameters}) {{\n{body}}}\n");
+    let source = format!("fun a() {{}}\n{}{}fun b() {{}}\n", long("one"), long("two"));
+    fs::write(dir.join("a.kt"), source).unwrap();
+
+    let text = stdout(&dir, &["outline", "a.kt"]);
+    let header = "a.kt | kotlin | symbols 1-4 of 4 | 128 lines | utf-8 | 2 signatures cut\n";
+    assert!(text.starts_with(header), "{text}");
+    let hints = "\nfull signature: ard read a.kt -s 4 -e 13\nother cut signatures: lines 67-76\n";
+    assert!(text.ends_with(hints), "{text}");
     assert_eq!(
-        json["next"],
-        json!(["ard", "read", "a.rs", "-s", "2", "-e", "2"])
+        command_after(&text, "next"),
+        None,
+        "the outline is complete"
     );
+
+    let json = run(&dir, &["outline", "a.kt"]);
+    assert_eq!(
+        [&json["truncated"], &json["next"]],
+        [&json!(false), &Value::Null]
+    );
+    let symbols = json["data"]["symbols"].as_array().unwrap();
+    assert_eq!(symbols[0].get("signature_lines"), None);
+    assert_eq!(
+        symbols[1]["signature_lines"],
+        json!({"start": 4, "end": 13})
+    );
+    assert_eq!(
+        symbols[2]["signature_lines"],
+        json!({"start": 67, "end": 76})
+    );
+    assert!(symbols[1]["truncated_chars"].as_u64() > Some(0));
+
+    // Symbols that are left come first, and limits are repeated.
+    let text = stdout(&dir, &["outline", "a.kt", "--max-chars", "500"]);
+    assert!(text.contains(" symbols 1-2 of 4 "), "{text}");
+    assert!(
+        text.lines().next().unwrap().ends_with("| truncated"),
+        "{text}"
+    );
+    let hints = "
+next: ard outline a.kt --skip 2 --max-chars 500
+full signature: ard read a.kt -s 4 -e 13 --max-chars 500
+";
+    assert!(text.ends_with(hints), "{text}");
+    let text = stdout(&dir, &["outline", "a.kt", "--skip", "2"]);
+    assert!(
+        text.ends_with("\nfull signature: ard read a.kt -s 67 -e 76\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_cut_signature_on_one_line_is_completed_up_to_its_end() {
+    let dir = directory("outline_cut_line");
+    let parameters = "a_parameter_with_a_long_name: usize, ".repeat(20);
+    let signature = format!("fn long({parameters})");
+    let source = format!(
+        "fn a() {{}}\n{signature} {{ {} }}\n",
+        "call(); ".repeat(5000)
+    );
+    fs::write(dir.join("a.rs"), source).unwrap();
+    let text = stdout(&dir, &["outline", "a.rs"]);
+    let command = command_after(&text, "full signature").unwrap();
+    let width = signature.len().to_string();
+    let expected = [
+        "read",
+        "a.rs",
+        "-s",
+        "2",
+        "-e",
+        "2",
+        "--max-line-len",
+        &width,
+    ];
+    assert_eq!(command, expected);
+    let read = stdout(&dir, &expected);
+    assert!(
+        read.contains(&format!("| {signature}... [truncated ")),
+        "{read}"
+    );
+
+    // The value of a constant is data, which nobody has to complete.
+    let source = format!("const A: &str = \"{}\";\n", "x".repeat(5000));
+    fs::write(dir.join("b.rs"), source).unwrap();
+    let text = stdout(&dir, &["outline", "b.rs"]);
+    assert!(text.contains("... [truncated "), "{text}");
+    assert_eq!(command_after(&text, "full signature"), None);
+}
+
+/// Lines `CALL(1)` and so on, that fill a function.
+fn calls(count: usize) -> String {
+    (0..count).map(|n| format!("call({n});\n")).collect()
+}
+
+/// The lines of text output that show parts of functions.
+fn blocks(name: &str, source: &str) -> Vec<String> {
+    let dir = directory(&format!("outline_blocks_{name}"));
+    fs::write(dir.join(name), source).unwrap();
+    let text = stdout(&dir, &["outline", name, "--max-chars", "100000"]);
+    let blocks = text.lines().filter(|line| line.contains("block | "));
+    blocks.map(|line| line.trim_start().to_owned()).collect()
+}
+
+const COMPOSE: &str = "\
+@Composable
+fun Screen(state: State) {
+    val list = rememberLazyListState()
+    LaunchedEffect(state.id) {
+        LINES_12
+    }
+    fun send(text: String) {
+        LINES_12
+    }
+    Scaffold(
+        topBar = {
+            LINES_12
+        },
+    ) { padding ->
+        LazyColumn(state = list) {
+            items(state.messages) { message ->
+                LINES_12
+            }
+            LINES_50
+        }
+    }
+    if (state.isOpen) {
+        LINES_12
+    } else if (state.isNew) {
+        LINES_12
+    } else {
+        LINES_12
+    }
+}
+";
+
+fn filled(source: &str) -> String {
+    let source = source.replace("LINES_12", calls(12).trim_end());
+    source.replace("LINES_50", calls(50).trim_end())
+}
+
+#[test]
+fn a_long_function_is_listed_with_its_parts() {
+    let source = filled(COMPOSE);
+    assert_eq!(
+        blocks("a.kt", &source),
+        [
+            "4-17 |   block | LaunchedEffect(state.id)",
+            "32-114 |   block | Scaffold",
+            "33-46 |     block | topBar",
+            "48-113 |     block | LazyColumn(state = list)",
+            "49-62 |       block | items(state.messages)",
+            "115-128 |   block | if (state.isOpen)",
+            "128-141 |   block | else if (state.isNew)",
+            "141-154 |   block | else",
+        ]
+    );
+    let json = outline_of("b.kt", &source);
+    let symbols = json["data"]["symbols"].as_array().unwrap();
+    assert_eq!(json["data"]["total_symbols"], 10);
+    // The local function is in between, as the symbol that it is.
+    assert_eq!(listed(&json)[2], "18-31 function Screen::send");
+    assert_eq!(
+        symbols[5],
+        json!({
+            "kind": "block",
+            "name": "Screen::LazyColumn",
+            "start": 48,
+            "end": 113,
+            "depth": 2,
+            "signature": "LazyColumn(state = list)",
+            "truncated_chars": 0,
+        })
+    );
+    // Below 100 lines, nothing changes.
+    let short = source
+        .replacen(&calls(50), "", 1)
+        .replacen(&calls(12), "", 1);
+    assert!(short.lines().count() < 100);
+    assert_eq!(blocks("c.kt", &short), [""; 0]);
+}
+
+#[test]
+fn a_symbol_inside_of_a_part_is_indented_below_it() {
+    let source = "
+function f() {
+  useEffect(() => {
+    const send = (text) => {
+      LINES_12
+    };
+    LINES_50
+    LINES_50
+  }, []);
+}
+";
+    let json = outline_of("a.jsx", filled(source));
+    let depths = json["data"]["symbols"].as_array().unwrap().iter();
+    let depths: Vec<_> = depths
+        .map(|symbol| symbol["depth"].as_u64().unwrap())
+        .collect();
+    assert_eq!(
+        listed(&json),
+        [
+            "2-119 function f",
+            "3-118 block f::useEffect",
+            "4-17 function f::send"
+        ]
+    );
+    assert_eq!(depths, [0, 1, 2]);
+}
+
+#[test]
+fn every_language_has_parts_of_functions() {
+    let swift = "
+struct A: View {
+    var body: some View {
+        VStack {
+            LINES_50
+        }
+        .padding()
+        .sheet(isPresented: $isOpen) {
+            LINES_50
+        }
+    }
+}
+";
+    let swift = blocks("a.swift", &filled(swift));
+    let expected = [
+        "4-55 |     block | VStack",
+        "57-108 |     block | .sheet(isPresented: $isOpen)",
+    ];
+    assert_eq!(swift, expected);
+
+    let braces = "if (a) {\nLINES_50\n} else if (b) {\nLINES_50\n} else {\nLINES_50\n}\n}\n";
+    let bare = braces.replace("(a)", "a").replace("(b)", "b");
+    let labels = ["if (a)", "else if (b)", "else"];
+    let bare_labels = ["if a", "else if b", "else"];
+    let cases = [
+        ("a.js", "function f() {\n", braces, labels),
+        ("a.ts", "function f() {\n", braces, labels),
+        ("a.c", "void f() {\n", braces, labels),
+        ("a.cpp", "void f() {\n", braces, labels),
+        ("a.java", "class A { void f() {\n", braces, labels),
+        ("a.cs", "class A { void f() {\n", braces, labels),
+        ("a.kt", "fun f() {\n", braces, labels),
+        ("a.swift", "func f() {\n", &bare, bare_labels),
+        ("a.go", "func f() {\n", &bare, bare_labels),
+        ("a.rs", "fn f() {\n", &bare, bare_labels),
+        (
+            "a.rb",
+            "def f\n",
+            "if a\nLINES_50\nelsif b\nLINES_50\nelse\nLINES_50\nend\nend\n",
+            ["if a", "elsif b", "else"],
+        ),
+        (
+            "a.py",
+            "def f():\n",
+            "  if a:\nLINES_50\n  elif b:\nLINES_50\n  else:\nLINES_50\n",
+            ["if a", "elif b", "else"],
+        ),
+    ];
+    for (name, start, rest, labels) in cases {
+        let end = if start.starts_with("class") {
+            "}\n"
+        } else {
+            ""
+        };
+        let mut source = filled(&(start.to_owned() + rest + end));
+        if name == "a.py" {
+            source = source.replace("call(", "    call(");
+        }
+        let found = blocks(name, &source);
+        let found: Vec<&str> = found
+            .iter()
+            .map(|line| line.rsplit("| ").next().unwrap())
+            .collect();
+        assert_eq!(found, labels, "{name}");
+    }
+}
+
+#[test]
+fn a_table_of_values_has_no_parts() {
+    let entry = format!("    Post(\n{}    ),\n", "        1,\n".repeat(12));
+    let source = format!("val posts = listOf(\n{})\n", entry.repeat(12));
+    assert_eq!(blocks("a.kt", &source), [""; 0]);
 }
 
 #[test]
@@ -278,9 +556,78 @@ fn syntax_errors_leave_the_other_symbols() {
         assert_eq!(json["data"]["partial"], true, "{name}");
         assert_eq!(listed(&json)[0], expected, "{name}");
     }
+    // The lines are those of the errors, not all that is around them.
+    let good = "    fn good() {}\n";
+    let source =
+        format!("impl A {{\n{good}    fn b( {{}}\n{good}{good}{good}    fn 1() {{}}\n}}\n");
+    let json = outline_of("b.rs", source);
+    let lines = [json!({"start": 3, "end": 3}), json!({"start": 7, "end": 7})];
+    assert_eq!(json["data"]["unparsed"], json!(lines));
+    assert_eq!(json["data"]["more_unparsed"], 0);
+    let json = outline_of("c.rs", "fn 1() {}\n\n".repeat(30));
+    assert_eq!(json["data"]["unparsed"].as_array().unwrap().len(), 20);
+    assert_eq!(json["data"]["more_unparsed"], 10);
+
     let dir = directory("outline_partial");
     fs::write(dir.join("a.rs"), "fn a() {}\nfn (").unwrap();
-    assert!(stdout(&dir, &["outline", "a.rs"]).contains("| partial: syntax errors |"));
+    let text = stdout(&dir, &["outline", "a.rs"]);
+    assert!(
+        text.contains("| partial: could not parse line 2 |"),
+        "{text}"
+    );
+}
+
+#[test]
+fn valid_swift_that_the_grammar_does_not_know_is_not_partial() {
+    let source = "\
+struct A {
+    func f(result: Result<(), Error>) {
+        run { _ in () }
+        run { () }
+        let done: () = ()
+        finish(returning: ( ), \"漢字\", ())
+        switch result {
+        case .success(()): return ()
+        case .failure: break
+        }
+        nonisolated(unsafe) var count = 0
+        register { (self: Self, _) in self.f() }
+        do { try g() } catch A.b, C.d, E.f { } catch is G, H.i(let j) { }
+    }
+    enum State {
+        case ready(
+            count: Int,
+            size: Int,
+        )
+    }
+}
+
+@available(iOS 17, *)
+#Preview {
+    Text(\"\")
+}
+
+func g(a: () -> Void = {}, b: () = ()) -> () {}
+";
+    let json = outline_of("a.swift", source);
+    assert_eq!(json["data"]["partial"], false);
+    assert_eq!(json["data"]["unparsed"], json!([]));
+    assert_eq!(
+        listed(&json),
+        [
+            "1-21 struct A",
+            "2-14 method A::f",
+            "15-20 enum A::State",
+            "28-28 function g"
+        ]
+    );
+    // Nothing of the stand-ins shows.
+    let signature = &json["data"]["symbols"][3]["signature"];
+    assert_eq!(signature, "func g(a: () -> Void = {}, b: () = ()) -> ()");
+
+    // Real errors beside it are still reported.
+    let json = outline_of("b.swift", format!("{source}func h( {{\n"));
+    assert_eq!(json["data"]["unparsed"], json!([{"start": 29, "end": 29}]));
 }
 
 #[test]

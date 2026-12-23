@@ -130,6 +130,34 @@ src/budget.rs | method ClippedLine::fmt | lines 18-24 of 18-24 | utf-8 | not tru
   24 |     }
 ```
 
+Under a function of 100 lines or more, the outline also lists its larger parts, so
+that an agent can read the one it needs instead of all of it:
+
+```console
+$ ard outline NiaApp.kt
+...
+  136-280 | function NiaApp | internal fun NiaApp( appState: NiaAppState, ... )
+  163-279 |   block | NiaNavigationSuiteScaffold
+  164-189 |     block | navigationSuiteItems
+  192-278 |     block | Scaffold
+  199-208 |       block | snackbarHost
+  210-277 |       block | Column
+  224-246 |         block | if (appState.navigationState.isAtTopLevel)
+  248-273 |         block | Box
+```
+
+- `block` marks what is not a symbol: a call, a closure, a condition or loop, a
+  branch of one, or a JSX element. It is shown by the line it starts on. Read it
+  with `ard read FILE -s 192 -e 278`, or with `ard symbol FILE Scaffold`, which
+  looks for blocks if no symbol has the name.
+- A part is listed from 10 lines on, or a fortieth of the function if that is
+  more. It is taken apart itself from 50 lines on, or an eighth of the function. A
+  constant or property of 100 lines is treated the same way if it has code in it.
+- Blocks count as symbols in `symbols 1-9 of 9` and for `--skip`. In JSON their
+  `kind` is `block`.
+
+More about both commands:
+
 - Languages: Rust, Python, TypeScript, TSX, JavaScript, JSX, Go, C, C++, Java, C#,
   Ruby, Kotlin and Swift, recognized by the file extension. Any other file is an
   `unsupported_language` error, and can be read with `ard read`.
@@ -151,8 +179,15 @@ src/budget.rs | method ClippedLine::fmt | lines 18-24 of 18-24 | utf-8 | not tru
   code is 1, and up to five similar names are given.
 - A type wins over its constructors, `impl` blocks and Swift extensions, and a
   definition over its declarations, whose lines are given below it.
-- A file with syntax errors is marked `partial`: what could be recognized is
-  listed. C code that hides syntax in macros often has this mark.
+- A signature over the line limit is cut. That leaves the outline complete, so there
+  is no `next:`. `full signature:` is the command that reads the lines of the first
+  one, without the function, and the lines of others are given below it. In JSON,
+  such a symbol has `signature_lines`.
+- `partial: could not parse lines 28, 40-42` in the first line means that these lines
+  were not understood, and symbols can be missing or incomplete around them. The cause
+  is an error in the file or syntax that the grammar does not know, such as C hidden in
+  macros.
+  In JSON these are `partial`, `unparsed` and `more_unparsed`.
 - Files over 10 MB are refused.
 
 Each language is a Cargo feature, all on by default: `cargo build
