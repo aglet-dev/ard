@@ -190,6 +190,7 @@ mod tests {
             max_chars: max_chars.try_into().ok(),
             max_line_len: max_line_len.try_into().ok(),
             max_matches: None,
+            no_line_numbers: false,
         };
         Budget::new(&Config::resolve(&overrides, OnInvalid::Reject, |_| None).unwrap())
     }

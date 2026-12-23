@@ -20,6 +20,8 @@ pub struct Config {
     /// Shims hand every call to the system command. Any value but `0` turns
     /// this on, so a value like `true` never leaves a shim active by surprise.
     pub passthrough: bool,
+    /// Text output shows code as it is in the file.
+    pub no_line_numbers: bool,
 }
 
 /// Values given on the command line, which win over the environment.
@@ -28,6 +30,8 @@ pub struct Overrides {
     pub max_chars: Option<NonZeroUsize>,
     pub max_line_len: Option<NonZeroUsize>,
     pub max_matches: Option<NonZeroUsize>,
+    /// Has no variable: a plain `ard read` always has line numbers.
+    pub no_line_numbers: bool,
 }
 
 /// What to do with a variable that holds an invalid limit.
@@ -66,6 +70,7 @@ impl Config {
                 DEFAULT_MAX_MATCHES,
             )?,
             passthrough: env("ARD_PASSTHROUGH").is_some_and(|value| value != "0"),
+            no_line_numbers: overrides.no_line_numbers,
         })
     }
 }
@@ -121,6 +126,7 @@ mod tests {
                 max_line_len: n(300),
                 max_matches: n(20),
                 passthrough: false,
+                no_line_numbers: false,
             }
         );
     }

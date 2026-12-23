@@ -171,7 +171,7 @@ pub fn read(places: &[Place], config: &Config) -> Readings {
         } else {
             &place.spans[..]
         };
-        let outcome = match reader::read_spans(&place.path, spans, budget.clone()) {
+        let outcome = match reader::read_spans(&place.path, spans, budget.clone(), config) {
             Err(error) => Outcome::Failed(error),
             Ok((reading, left)) => {
                 budget = left;
@@ -227,6 +227,7 @@ impl Readings {
         let Some(first) = self.rest.first() else {
             return out;
         };
+        reader::push_end_of_code(&mut out, limits);
         let (next, later) = self.rest.split_at(self.rest.len().min(MAX_NEXT_PLACES));
         if let Some(command) = command_line(&args(next, limits)) {
             let _ = writeln!(out, "next: {command}");
@@ -311,6 +312,9 @@ fn args(places: &[Place], limits: &Overrides) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["ard".into(), "read".into()];
     args.extend(places.iter().map(Place::to_arg));
     push_limits(&mut args, limits);
+    if limits.no_line_numbers {
+        args.push("-N".into());
+    }
     args
 }
 

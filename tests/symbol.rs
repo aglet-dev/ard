@@ -68,6 +68,7 @@ fn every_symbol_of_every_sample_is_exactly_its_lines() {
         max_chars: 1_000_000.try_into().ok(),
         max_line_len: 100_000.try_into().ok(),
         max_matches: None,
+        no_line_numbers: false,
     };
     let config = Config::resolve(&limits, OnInvalid::Reject, |_| None).unwrap();
     // Each symbol parses its file again, so the files share the work.
@@ -164,6 +165,23 @@ a.rs:5-6 of 5-8 | method Reader::open | truncated
 5\t    /// Opens it for reading.
 6\t    fn open() {
 next: ard read a.rs -s 7 -e 8 --max-chars 55
+"
+    );
+}
+
+#[test]
+fn a_symbol_can_be_printed_without_line_numbers() {
+    let dir = readers("symbol_plain");
+    let args = ["symbol", "a.rs", "Reader.open", "-N", "--max-chars", "50"];
+    let output = ard(&args).current_dir(&dir).output().unwrap();
+    assert_eq!(
+        text(&output.stdout),
+        "\
+a.rs:5-6 of 5-8 | method Reader::open | truncated
+    /// Opens it for reading.
+    fn open() {
+--
+next: ard read a.rs -s 7 -e 8 --max-chars 50 -N
 "
     );
 }

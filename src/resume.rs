@@ -34,8 +34,10 @@ impl Resume {
             args.push(value.to_string().into());
         };
         let mut max_line_len = None;
+        let mut is_read = false;
         match *self {
             Self::Line { start, end } => {
+                is_read = true;
                 option("-s", start);
                 if let Some(end) = end {
                     option("-e", end);
@@ -49,6 +51,7 @@ impl Resume {
                 max_line_len = width.or(limits.max_line_len);
             }
             Self::Column { line, col } => {
+                is_read = true;
                 option("-s", line);
                 option("--col", col);
             }
@@ -62,6 +65,9 @@ impl Resume {
         }
         if let Some(max_line_len) = max_line_len {
             option("--max-line-len", max_line_len.get());
+        }
+        if is_read && limits.no_line_numbers {
+            args.push("-N".into());
         }
         args
     }
@@ -211,6 +217,7 @@ mod tests {
             max_chars: 500.try_into().ok(),
             max_line_len: 80.try_into().ok(),
             max_matches: None,
+            no_line_numbers: false,
         };
         assert_eq!(
             line("a", lines(None), &limits),

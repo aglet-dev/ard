@@ -12,7 +12,7 @@ use crate::language::Language;
 use crate::model::{Envelope, Error, ErrorCode};
 use crate::outline::{Entry, entries, push_entries};
 use crate::reader::{self, ReadData, Reading, Selection, encoding_cell, header_path};
-use crate::reader::{line_range, plural, truncation_note};
+use crate::reader::{line_range, plural, push_end_of_code, truncation_note};
 use crate::resume::{command_line, json_args, outline_args, symbol_args};
 use crate::similar;
 use crate::syntax::{self, Kind, Symbol};
@@ -297,6 +297,9 @@ impl Extract {
         );
         self.reading.push_body(&mut out, path, limits);
         if !self.declarations.is_empty() {
+            if self.reading.hidden.is_empty() {
+                push_end_of_code(&mut out, limits);
+            }
             let shown = self.declarations.iter().take(MAX_DECLARATIONS);
             let lines: Vec<String> = shown
                 .map(|lines| format!("{}-{}", lines.start, lines.end))
