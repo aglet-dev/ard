@@ -1,7 +1,7 @@
 //! Text encodings: detection, and decoding a file piece by piece.
 
 use std::fs::File;
-use std::io::{self, Read, Seek};
+use std::io::{self, Cursor, Read, Seek};
 
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::{Decoder, DecoderResult, Encoding, UTF_8, UTF_16BE, UTF_16LE};
@@ -82,7 +82,7 @@ pub fn sniff_bytes(bytes: &[u8]) -> Option<TextEncoding> {
 
 /// Tells damaged UTF-8 from a legacy encoding, which is then guessed. For
 /// files that are not valid UTF-8.
-pub fn identify(file: &mut File) -> io::Result<TextEncoding> {
+pub fn identify(file: &mut (impl Read + Seek)) -> io::Result<TextEncoding> {
     let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
     let mut utf8 = UTF_8.new_decoder_without_bom_handling();
     let mut text = String::with_capacity(2 * CHUNK_BYTES);
@@ -112,7 +112,7 @@ pub fn identify(file: &mut File) -> io::Result<TextEncoding> {
 /// Returns `None` as soon as a file that was only presumed to be UTF-8 turns
 /// out to be malformed.
 pub fn decode(
-    file: &mut File,
+    file: &mut (impl Read + Seek),
     encoding: TextEncoding,
     mut sink: impl FnMut(&str),
 ) -> io::Result<Option<usize>> {
@@ -135,6 +135,21 @@ pub fn decode(
         })
     })?;
     Ok((!disproved).then_some(errors))
+}
+
+/// Decodes content in memory the way files are decoded. Returns the text, its
+/// encoding and the number of malformed sequences, or `None` if it is binary.
+pub fn decode_bytes(bytes: &[u8]) -> Option<(String, TextEncoding, usize)> {
+    let mut encoding = sniff_bytes(bytes)?;
+    let mut file = Cursor::new(bytes);
+    let mut text = String::new();
+    let mut errors = decode(&mut file, encoding, |piece| text += piece).ok()?;
+    if errors.is_none() {
+        encoding = identify(&mut file).ok()?;
+        text.clear();
+        errors = decode(&mut file, encoding, |piece| text += piece).ok()?;
+    }
+    Some((text, encoding, errors.unwrap_or_default()))
 }
 
 /// Passes valid text to `visit`, and whether a malformed sequence follows it.
@@ -161,7 +176,10 @@ fn decode_chunk(
 
 /// Reads the file from its start. The last call has `last` set and an empty
 /// chunk. Stops, returning `false`, when `visit` does.
-fn for_each_chunk(file: &mut File, mut visit: impl FnMut(&[u8], bool) -> bool) -> io::Result<bool> {
+fn for_each_chunk(
+    file: &mut (impl Read + Seek),
+    mut visit: impl FnMut(&[u8], bool) -> bool,
+) -> io::Result<bool> {
     file.rewind()?;
     let mut buffer = vec![0; CHUNK_BYTES];
     loop {

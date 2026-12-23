@@ -178,14 +178,14 @@ pub fn symbol(
 }
 
 /// A name to look for, with `.` between its parts.
-struct Name {
+pub(crate) struct Name {
     text: String,
     /// Given as `::open`: nothing may stand before it.
     is_absolute: bool,
 }
 
 impl Name {
-    fn new(name: &str, language: Language) -> Self {
+    pub(crate) fn new(name: &str, language: Language) -> Self {
         let mut text = name.trim().replace("::", ".");
         if language == Language::Ruby {
             // As in `Reader#open`.
@@ -198,7 +198,7 @@ impl Name {
         }
     }
 
-    fn matches(&self, name: &str) -> bool {
+    pub(crate) fn matches(&self, name: &str) -> bool {
         let name = name.replace("::", ".");
         let before = name.strip_suffix(self.text.as_str());
         !self.text.is_empty()
@@ -207,7 +207,7 @@ impl Name {
             })
     }
 
-    fn last(&self) -> &str {
+    pub(crate) fn last(&self) -> &str {
         self.text.rsplit('.').next().unwrap_or_default()
     }
 }

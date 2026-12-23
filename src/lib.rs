@@ -2,6 +2,7 @@
 
 pub mod budget;
 pub mod config;
+pub mod diff;
 pub mod encoding;
 pub mod language;
 pub mod model;

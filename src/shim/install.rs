@@ -161,7 +161,7 @@ fn inspect(dir: &Path) -> Result<Report, Error> {
     Ok(Report {
         dir: dir.to_string_lossy().into_owned(),
         version: env!("CARGO_PKG_VERSION"),
-        files: files.collect::<Result<_, _>>()?,
+        files: files.collect::<Result<_, Error>>()?,
     })
 }
 

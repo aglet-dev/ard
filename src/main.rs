@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::exit;
 
 use ard::config::{self, Config, OnInvalid, Overrides};
+use ard::diff;
 use ard::model::{Envelope, Error, ErrorCode, ExitCode};
 use ard::outline;
 use ard::reader::{self, Selection};
@@ -17,8 +18,8 @@ use ard::similar;
 use ard::symbol::{self, NotFound};
 use clap::{CommandFactory, Parser};
 
-const COMMANDS: [&str; 8] = [
-    "read", "outline", "symbol", "search", "shims", "exec", "env", "help",
+const COMMANDS: [&str; 9] = [
+    "read", "outline", "symbol", "search", "diff", "shims", "exec", "env", "help",
 ];
 
 /// Leads the calls that the files in a shim directory make. Not documented,
@@ -49,7 +50,8 @@ const PLANNED: [&str; 3] = ["batch", "pack", "mcp"];
           ard search PATTERN [PATH]  find where something is; 'foo|bar' finds either word\n  \
           ard outline FILE           see what a source file defines, with line numbers\n  \
           ard symbol FILE NAME       get one function or type whole, by its name\n  \
-          ard read FILE -s 40 -e 80  read other lines, or files that are not source code\n\n\
+          ard read FILE -s 40 -e 80  read other lines, or files that are not source code\n  \
+          ard diff                   see what changed in a git or jj repository\n\n\
         In a long source file, take the outline first, then only the symbols you need,\n\
         instead of reading all of it.\n\n\
         Output that was cut short ends with 'next:' and the command that prints more. If\n\
@@ -134,6 +136,24 @@ enum Command {
         gives the total, as in 'matches 1-20 of 137 in 5 of 23 files': if far more is left\n\
         than you want to read, search for something narrower or in a subdirectory.")]
     Search(SearchArgs),
+
+    /// Show what changed in a git or jj repository
+    #[command(after_help = "\
+        Without revisions, that is every change since the last commit: staged, not staged,\n\
+        and new files that are not tracked yet. A change that fits the budget is printed\n\
+        whole. Of a larger one, each file gets one line with the functions and types that\n\
+        changed: '+' marks new ones, '-' those that are gone. Then ask for what you need:\n  \
+          ard diff src/a.rs         the change of one file; a directory works, too\n  \
+          ard diff src/a.rs open    the change inside one function or type\n  \
+          ard diff src/a.rs --stat  every function that changed in the file\n\n\
+        In git, revisions come first, as in 'git diff': A, A B, A..B or A...B. They can be\n\
+        kept apart from the file with '--'. In jj, use -r, --from and --to, as in 'jj diff'.\n\
+        In a repository of both, either form works.\n\n\
+        '+' and '-' follow the number of an added or removed line, '|' that of an unchanged\n\
+        one. Removed lines have their number in the old file, all others in the new one.\n\
+        Nothing is changed in the repository. The output is no patch: to apply or save a\n\
+        change, use 'git diff' itself.")]
+    Diff(DiffArgs),
 
     /// Create stand-ins for sed, cat, head, tail and grep
     #[command(after_help = "\
@@ -237,6 +257,64 @@ struct SearchArgs {
     hidden: bool,
 }
 
+#[derive(clap::Args)]
+struct DiffArgs {
+    /// Revisions of git, then a file, then a name in it; each may be left out
+    #[arg(value_name = "REVISION|FILE|NAME")]
+    args: Vec<OsString>,
+
+    /// A file, and a name in it
+    #[arg(last = true, value_name = "FILE")]
+    operands: Vec<OsString>,
+
+    /// In git, only what is staged
+    #[arg(long, visible_alias = "cached", conflicts_with_all = ["revisions", "from", "to"])]
+    staged: bool,
+
+    /// In jj, the changes in these revisions [default: @]
+    #[arg(short, long, value_name = "REVSET", conflicts_with_all = ["from", "to"])]
+    revisions: Option<String>,
+
+    /// In jj, compare from this revision [default: @]
+    #[arg(long, value_name = "REVSET")]
+    from: Option<String>,
+
+    /// In jj, compare to this revision [default: @]
+    #[arg(long, value_name = "REVSET")]
+    to: Option<String>,
+
+    /// Print an overview, even if the whole change is short or in one file
+    #[arg(long)]
+    stat: bool,
+
+    /// Pass over the first N files, symbols or lines, to continue an output
+    #[arg(long, value_name = "N", default_value_t = 0, hide_default_value = true)]
+    skip: usize,
+
+    /// Print only the line after the skipped ones, from column N on
+    #[arg(long, value_name = "N", value_parser = config::parse_limit)]
+    #[arg(conflicts_with = "stat")]
+    col: Option<NonZeroUsize>,
+}
+
+impl DiffArgs {
+    fn query(&self) -> diff::Query {
+        diff::Query {
+            request: diff::Request {
+                args: self.args.clone(),
+                operands: self.operands.clone(),
+                is_staged: self.staged,
+                revisions: self.revisions.clone(),
+                from: self.from.clone(),
+                to: self.to.clone(),
+            },
+            stat: self.stat,
+            skip: self.skip,
+            col: self.col.map(NonZeroUsize::get),
+        }
+    }
+}
+
 impl ReadArgs {
     fn selection(&self) -> Selection {
         let start = self.start.map_or(1, NonZeroUsize::get);
@@ -301,6 +379,9 @@ fn run(cli: &Cli, name: Option<&'static str>) -> Result<Vec<u8>, Failure> {
     {
         return print_symbol(cli, file, symbol, *line);
     }
+    if let Command::Diff(args) = &cli.command {
+        return print_diff(cli, args);
+    }
     answer(cli).map_err(|error| Failure::new(name, error))
 }
 
@@ -349,6 +430,30 @@ fn print_symbol(
     }
 }
 
+/// Can fail with something to choose from as well.
+fn print_diff(cli: &Cli, args: &DiffArgs) -> Result<Vec<u8>, Failure> {
+    let limits = cli.limits();
+    let result = cli.config().map_err(diff::NotFound::from);
+    let result = result.and_then(|config| diff::diff(&args.query(), &config));
+    match result {
+        Ok(diff) if cli.json => Ok(json_line(&diff.to_envelope(&limits))),
+        Ok(diff) => Ok(diff.to_text(&limits).into()),
+        Err(not_found) => {
+            let error = not_found.error.clone();
+            let report = if cli.json {
+                let envelope = not_found.to_envelope();
+                envelope.map(|envelope| envelope.to_json() + "\n")
+            } else {
+                Some(not_found.to_text())
+            };
+            Err(Failure {
+                report,
+                ..Failure::new(Some("diff"), error)
+            })
+        }
+    }
+}
+
 fn answer(cli: &Cli) -> Result<Vec<u8>, Error> {
     let limits = cli.limits();
     match &cli.command {
@@ -376,7 +481,7 @@ fn answer(cli: &Cli) -> Result<Vec<u8>, Error> {
                 listing.to_text(file, &limits).into()
             })
         }
-        Command::Symbol { .. } => unreachable!("run() handles it"),
+        Command::Symbol { .. } | Command::Diff(_) => unreachable!("run() handles it"),
         Command::Search(args) => {
             let limits = Overrides {
                 max_matches: args.max_matches,

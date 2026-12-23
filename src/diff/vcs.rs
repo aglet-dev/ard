@@ -1,0 +1,554 @@
+//! The repository: which tool to ask, what to compare, and paths in it.
+
+use std::ffi::{OsStr, OsString};
+use std::io;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use super::git::Git;
+use super::jj::Jj;
+use super::patch::FilePatch;
+use crate::model::{Error, ErrorCode};
+use crate::resume::{command_line, operand};
+
+/// Lines of context that take in every file up to the size limit of outlines.
+pub const WHOLE_FILE: usize = 100_000_000;
+/// Characters of paths in one call. Windows allows 32,767 for all arguments.
+const MAX_PATHS: usize = 20_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Added,
+    Copied,
+    Deleted,
+    Modified,
+    Renamed,
+}
+
+impl Status {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::Copied => "copied",
+            Self::Deleted => "deleted",
+            Self::Modified => "modified",
+            Self::Renamed => "renamed",
+        }
+    }
+}
+
+/// One changed file. Paths start at the root of the repository.
+#[derive(Debug, Clone)]
+pub struct Change {
+    pub status: Status,
+    pub path: PathBuf,
+    /// Differs from `path` for a renamed or copied file.
+    pub old_path: PathBuf,
+    /// As Git writes them. `0` where the file does not exist.
+    pub old_mode: u32,
+    pub new_mode: u32,
+    /// Added and removed lines, if they are known without reading the file.
+    pub counts: Option<(usize, usize)>,
+    pub is_binary: bool,
+    pub is_conflict: bool,
+    pub is_untracked: bool,
+}
+
+/// What the arguments ask for.
+#[derive(Debug, Default)]
+pub struct Request {
+    /// Revisions as `git diff` takes them, then a file and a name in it.
+    pub args: Vec<OsString>,
+    /// What follows `--`: only a file and a name.
+    pub operands: Vec<OsString>,
+    pub is_staged: bool,
+    /// Revisions of jj.
+    pub revisions: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+pub enum Source {
+    Git(Git),
+    Jj(Jj),
+}
+
+impl Source {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Git(_) => "git",
+            Self::Jj(_) => "jj",
+        }
+    }
+
+    /// The changed files, below `target` if that is given.
+    pub fn list(&mut self, target: Option<&Path>) -> Result<Vec<Change>, Error> {
+        match self {
+            Self::Git(git) => git.list(target),
+            Self::Jj(jj) => jj.list(target),
+        }
+    }
+
+    /// The patches of some of these files, in the same order. One is missing
+    /// if the tool does not print it.
+    pub fn fetch(
+        &self,
+        changes: &[&Change],
+        context: usize,
+    ) -> Result<Vec<Option<FilePatch>>, Error> {
+        match self {
+            Self::Git(git) => git.fetch(changes, context),
+            Self::Jj(jj) => jj.fetch(changes, context),
+        }
+    }
+}
+
+/// A request in the repository it is about.
+pub struct Resolved {
+    pub source: Source,
+    pub places: Places,
+    /// What is compared, for the header.
+    pub title: String,
+    /// The arguments that say so, for further commands.
+    pub options: Vec<OsString>,
+    pub revisions: Vec<OsString>,
+    /// Whether file names have to follow a `--`.
+    pub needs_separator: bool,
+    /// The file or directory as it was given.
+    pub file: Option<PathBuf>,
+    pub name: Option<String>,
+    /// How to give revisions here, if a file name may have been meant as one.
+    pub revision_hint: &'static str,
+}
+
+impl Request {
+    pub fn resolve(&self) -> Result<Resolved, Error> {
+        let cwd = std::env::current_dir()
+            .map_err(|error| failure(format!("cannot tell the current directory: {error}")))?;
+        let found = Found::above(&cwd)?;
+        let places = Places::new(&found.root, &cwd);
+        let has_jj_options = self.revisions.is_some() || self.from.is_some() || self.to.is_some();
+        if has_jj_options {
+            if !found.has_jj {
+                return Err(usage(
+                    "-r, --from and --to take revisions of jj, and this is a git repository; \
+                     write 'ard diff A..B', or 'ard diff A' to compare with the working tree",
+                ));
+            }
+            return self.with_jj(&found, places);
+        }
+        if !found.has_git {
+            if self.is_staged {
+                return Err(usage(
+                    "jj has no staging area; 'ard diff' shows all changes in the working copy",
+                ));
+            }
+            return self.with_jj(&found, places);
+        }
+        self.with_git(&found, places)
+    }
+
+    fn with_jj(&self, found: &Found, places: Places) -> Result<Resolved, Error> {
+        let mut options = Vec::new();
+        let mut option = |name: &str, value: &Option<String>| {
+            if let Some(value) = value {
+                options.push(OsString::from(name));
+                options.push(value.into());
+            }
+        };
+        option("-r", &self.revisions);
+        option("--from", &self.from);
+        option("--to", &self.to);
+        let side = |given: &Option<String>| given.clone().unwrap_or_else(|| "@".to_owned());
+        let title = match &self.revisions {
+            Some(revisions) => format!("changes in {revisions}"),
+            None if options.is_empty() => "changes in @, the working copy".to_owned(),
+            None => format!("{} to {}", side(&self.from), side(&self.to)),
+        };
+        let (file, name) = file_and_name(self.args.iter().chain(&self.operands))?;
+        Ok(Resolved {
+            source: Source::Jj(Jj::new(&found.root, options.clone())),
+            places,
+            title,
+            options,
+            revisions: Vec::new(),
+            needs_separator: false,
+            file,
+            name,
+            revision_hint: "give revisions of jj with -r, or with --from and --to",
+        })
+    }
+
+    fn with_git(&self, found: &Found, places: Places) -> Result<Resolved, Error> {
+        let git = |revisions, to_working_tree| Git::new(&found.root, revisions, to_working_tree);
+        let probe = git(Vec::new(), false);
+        let has_commit = match probe.head() {
+            Ok(head) => head,
+            // Without git, jj can still answer the plain request.
+            Err(Failure::Missing(_)) if found.has_jj && !self.is_staged && self.args.len() <= 2 => {
+                return self.with_jj(found, places);
+            }
+            Err(failure) => return Err(failure.into()),
+        };
+
+        let mut revisions = Vec::new();
+        let mut rest = &self.args[..];
+        let mut is_range = false;
+        while let [first, after @ ..] = rest
+            && revisions.len() < 2
+            && !is_range
+        {
+            let sides = probe.sides(first)?;
+            if sides == 0 {
+                break;
+            }
+            if places.cwd.join(first).symlink_metadata().is_ok() {
+                return Err(ambiguous(first));
+            }
+            is_range = sides > 1;
+            revisions.push(first.clone());
+            rest = after;
+        }
+        if self.is_staged && (is_range || revisions.len() > 1) {
+            return Err(usage(
+                "--staged compares what is staged with one commit, HEAD by default",
+            ));
+        }
+        let (file, name) = file_and_name(rest.iter().chain(&self.operands))?;
+
+        let text = |revision: &OsString| revision.to_string_lossy().into_owned();
+        let title = match &revisions[..] {
+            [] if self.is_staged => "staged changes".to_owned(),
+            [] => "uncommitted changes".to_owned(),
+            [one] if self.is_staged => format!("staged changes since {}", text(one)),
+            [range] if is_range => text(range),
+            [one] => format!("{} to the working tree", text(one)),
+            [from, to, ..] => format!("{} to {}", text(from), text(to)),
+        };
+        let to_working_tree = !self.is_staged && !is_range && revisions.len() < 2;
+        if found.has_jj && revisions.is_empty() && !self.is_staged {
+            // Git knows only the first parent of the working copy, and has no
+            // conflicts in commits.
+            let recorded = Jj::new(&found.root, Vec::new())
+                .parents()
+                .unwrap_or_default();
+            let (first, needs_jj) = recorded;
+            if needs_jj && Some(first) == has_commit {
+                return self.with_jj(found, places);
+            }
+        }
+        let mut arguments: Vec<OsString> = revisions.clone();
+        if self.is_staged {
+            arguments.insert(0, "--cached".into());
+        } else if revisions.is_empty() {
+            arguments.push(match has_commit {
+                Some(_) => "HEAD".into(),
+                None => probe.empty_tree()?.into(),
+            });
+        }
+        let mut options = Vec::new();
+        if self.is_staged {
+            options.push("--staged".into());
+        }
+        Ok(Resolved {
+            source: Source::Git(git(arguments, to_working_tree)),
+            places,
+            title,
+            options,
+            needs_separator: !revisions.is_empty() || !self.operands.is_empty(),
+            revisions,
+            file,
+            name,
+            revision_hint: if found.has_jj {
+                "it is no revision of git; give revisions of jj with -r, or with --from and --to"
+            } else {
+                "it is no revision either"
+            },
+        })
+    }
+}
+
+fn file_and_name<'a>(
+    args: impl Iterator<Item = &'a OsString>,
+) -> Result<(Option<PathBuf>, Option<String>), Error> {
+    let mut args = args;
+    let file = args.next().map(PathBuf::from);
+    let name = args.next().map(|name| name.to_string_lossy().into_owned());
+    match args.next() {
+        None => Ok((file, name)),
+        Some(extra) => Err(usage(format!(
+            "unexpected argument '{}': after the revisions come one file and one name in it",
+            extra.display()
+        ))),
+    }
+}
+
+fn ambiguous(arg: &OsStr) -> Error {
+    let command = |args: &[&OsStr]| {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        command_line(&args).unwrap_or_default()
+    };
+    let (ard, diff, dashes) = (OsStr::new("ard"), OsStr::new("diff"), OsStr::new("--"));
+    usage(format!(
+        "'{}' is both a revision and a file; for the file, use '{}'; for the revision, name it \
+         in full, such as 'refs/heads/{0}'",
+        arg.display(),
+        command(&[ard, diff, dashes, &operand(Path::new(arg))]),
+    ))
+}
+
+pub fn usage(message: impl Into<String>) -> Error {
+    Error::new(ErrorCode::Usage, message)
+}
+
+pub fn failure(message: impl Into<String>) -> Error {
+    Error::new(ErrorCode::Io, message)
+}
+
+/// The closest directory above that belongs to a repository.
+struct Found {
+    root: PathBuf,
+    has_git: bool,
+    has_jj: bool,
+}
+
+impl Found {
+    fn above(cwd: &Path) -> Result<Self, Error> {
+        if std::env::var_os("GIT_DIR").is_some() {
+            // As in a hook. Git knows what the variable stands for.
+            let root = run("git", &["rev-parse", "--show-toplevel"], cwd)?;
+            return Ok(Self {
+                root: path_from_bytes(root.stdout.trim_ascii_end()),
+                has_git: true,
+                has_jj: false,
+            });
+        }
+        let found = cwd.ancestors().find_map(|dir| {
+            let has_git = dir.join(".git").exists();
+            let has_jj = dir.join(".jj").is_dir();
+            (has_git || has_jj).then(|| Self {
+                root: dir.to_owned(),
+                has_git,
+                has_jj,
+            })
+        });
+        found.ok_or_else(|| {
+            failure(format!(
+                "'{}' is not in a git or jj repository",
+                cwd.display()
+            ))
+        })
+    }
+}
+
+/// Turns paths as they are given into paths from the root, and back.
+pub struct Places {
+    root: PathBuf,
+    cwd: PathBuf,
+}
+
+impl Places {
+    fn new(root: &Path, cwd: &Path) -> Self {
+        Self {
+            root: root.to_owned(),
+            cwd: cwd.to_owned(),
+        }
+    }
+
+    /// Where a file of the repository is on disk.
+    pub fn on_disk(&self, path: &Path) -> PathBuf {
+        self.root.join(path)
+    }
+
+    /// The path from the root, empty for the root itself. The file need not
+    /// exist.
+    pub fn rooted(&self, given: &Path) -> Result<PathBuf, Error> {
+        let whole = normalized(&self.cwd.join(given));
+        let below = |path: &Path, root: &Path| path.strip_prefix(root).map(Path::to_owned).ok();
+        let found = below(&whole, &self.root).or_else(|| {
+            // Another name for the same directory, through a symbolic link.
+            let existing = whole.ancestors().skip(1).find(|dir| dir.exists())?;
+            let rest = whole.strip_prefix(existing).ok()?;
+            let real = existing.canonicalize().ok()?.join(rest);
+            below(&real, &self.root.canonicalize().ok()?)
+        });
+        found.ok_or_else(|| {
+            failure(format!(
+                "'{}' is outside of the repository '{}'",
+                given.display(),
+                self.root.display()
+            ))
+        })
+    }
+
+    /// The path from the current directory, which every command here takes.
+    pub fn relative(&self, path: &Path) -> PathBuf {
+        let base = self.cwd.strip_prefix(&self.root).unwrap_or(Path::new(""));
+        let shared = base
+            .components()
+            .zip(path.components())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let up = base.components().skip(shared).map(|_| Component::ParentDir);
+        let relative: PathBuf = up.chain(path.components().skip(shared)).collect();
+        // Every shell on Windows takes `/`, but Git Bash drops `\`.
+        match relative.to_str() {
+            Some(text) if cfg!(windows) => text.replace('\\', "/").into(),
+            _ => relative,
+        }
+    }
+}
+
+/// Resolves `.` and `..` by the names alone.
+fn normalized(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Why a tool gave no answer.
+pub enum Failure {
+    Missing(&'static str),
+    Failed(Error),
+}
+
+impl From<Failure> for Error {
+    fn from(failed: Failure) -> Self {
+        match failed {
+            Failure::Missing(program) => {
+                failure(format!("'{program}' is not installed, or not on PATH"))
+            }
+            Failure::Failed(error) => error,
+        }
+    }
+}
+
+pub struct Output {
+    pub is_success: bool,
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+}
+
+/// Runs a tool in `dir` and returns whatever it prints.
+pub fn call(
+    program: &'static str,
+    args: &[impl AsRef<OsStr>],
+    dir: &Path,
+) -> Result<Output, Failure> {
+    let mut command = Command::new(program);
+    command.args(args).current_dir(dir).stdin(Stdio::null());
+    command
+        // Reading must not write anything, not even to speed up later calls.
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        // Would win over the options that are given here.
+        .env_remove("GIT_DIFF_OPTS")
+        .env_remove("GIT_EXTERNAL_DIFF")
+        .env("LC_ALL", "C");
+    match command.output() {
+        Ok(output) => Ok(Output {
+            is_success: output.status.success(),
+            stdout: output.stdout,
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(Failure::Missing(program)),
+        Err(error) => Err(Failure::Failed(failure(format!(
+            "cannot run '{program}': {error}"
+        )))),
+    }
+}
+
+/// Like `call`, for a call that has to succeed.
+pub fn run(
+    program: &'static str,
+    args: &[impl AsRef<OsStr>],
+    dir: &Path,
+) -> Result<Output, Failure> {
+    let output = call(program, args, dir)?;
+    if output.is_success {
+        return Ok(output);
+    }
+    // jj says on every call that it recorded something on the side.
+    let lines = output.stderr.lines();
+    let lines = lines.filter(|line| !line.contains("left uncommitted because"));
+    let message = lines.collect::<Vec<_>>().join("\n");
+    let message = message.trim();
+    let message = ["fatal: ", "error: ", "Error: "]
+        .iter()
+        .find_map(|label| message.strip_prefix(label))
+        .unwrap_or(message);
+    Err(Failure::Failed(failure(format!("{program}: {message}"))))
+}
+
+/// Splits paths into groups that each fit into one call.
+pub fn in_calls<T>(items: &[T], length: impl Fn(&T) -> usize) -> Vec<&[T]> {
+    let mut calls = Vec::new();
+    let (mut start, mut used) = (0, 0);
+    for (index, item) in items.iter().enumerate() {
+        let length = length(item);
+        if index > start && used + length > MAX_PATHS {
+            calls.push(&items[start..index]);
+            (start, used) = (index, 0);
+        }
+        used += length;
+    }
+    if start < items.len() {
+        calls.push(&items[start..]);
+    }
+    calls
+}
+
+#[cfg(unix)]
+pub fn path_from_bytes(bytes: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    OsStr::from_bytes(bytes).into()
+}
+
+/// Both tools print paths in UTF-8, with `/`.
+#[cfg(not(unix))]
+pub fn path_from_bytes(bytes: &[u8]) -> PathBuf {
+    String::from_utf8_lossy(bytes).into_owned().into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_are_converted_between_the_root_and_the_current_directory() {
+        let root = std::env::temp_dir().join("no such repository");
+        let places = Places::new(&root, &root.join("src/search"));
+        for (given, rooted) in [
+            ("mod.rs", "src/search/mod.rs"),
+            ("./mod.rs", "src/search/mod.rs"),
+            ("../lib.rs", "src/lib.rs"),
+            ("../../README.md", "README.md"),
+            ("../..", ""),
+        ] {
+            let path = places.rooted(Path::new(given)).unwrap();
+            assert_eq!(path, Path::new(rooted), "{given}");
+            if !given.starts_with("./") {
+                assert_eq!(places.relative(&path), Path::new(given));
+            }
+        }
+        let whole = root.join("a b");
+        assert_eq!(places.rooted(&whole).unwrap(), Path::new("a b"));
+        assert!(places.rooted(Path::new("../../../x")).is_err());
+    }
+
+    #[test]
+    fn every_path_is_in_one_call() {
+        let lengths = [9_000, 9_000, 9_000, 50_000, 1];
+        let calls = in_calls(&lengths, |length| *length);
+        assert_eq!(calls, [&[9_000, 9_000][..], &[9_000], &[50_000], &[1]]);
+        assert!(in_calls(&[], |length: &usize| *length).is_empty());
+    }
+}
