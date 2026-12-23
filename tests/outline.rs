@@ -592,6 +592,13 @@ struct A {
         }
         nonisolated(unsafe) var count = 0
         register { (self: Self, _) in self.f() }
+        do { try g() } catch A.b, C.d, E.f { } catch is G, H.i(let j) { }
+    }
+    enum State {
+        case ready(
+            count: Int,
+            size: Int,
+        )
     }
 }
 
@@ -607,15 +614,20 @@ func g(a: () -> Void = {}, b: () = ()) -> () {}
     assert_eq!(json["data"]["unparsed"], json!([]));
     assert_eq!(
         listed(&json),
-        ["1-14 struct A", "2-13 method A::f", "21-21 function g"]
+        [
+            "1-21 struct A",
+            "2-14 method A::f",
+            "15-20 enum A::State",
+            "28-28 function g"
+        ]
     );
     // Nothing of the stand-ins shows.
-    let signature = &json["data"]["symbols"][2]["signature"];
+    let signature = &json["data"]["symbols"][3]["signature"];
     assert_eq!(signature, "func g(a: () -> Void = {}, b: () = ()) -> ()");
 
     // Real errors beside it are still reported.
     let json = outline_of("b.swift", format!("{source}func h( {{\n"));
-    assert_eq!(json["data"]["unparsed"], json!([{"start": 22, "end": 22}]));
+    assert_eq!(json["data"]["unparsed"], json!([{"start": 29, "end": 29}]));
 }
 
 #[test]
