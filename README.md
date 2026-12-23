@@ -71,7 +71,7 @@ Read and search code with `ard`. Run `ard --help` once to learn how.
 
 ```console
 $ ard src/budget.rs -s 40 --max-chars 150
-src/budget.rs:40-42 of 322 | truncated
+src/budget.rs:40-42 of 323 | truncated
 40	/// Characters the truncation marker can take, with room to spare.
 41	const MARKER_ROOM: usize = 64;
 42	
@@ -93,6 +93,7 @@ file called `search` is read with `ard ./search`.
 | `-e END` | Last line, included |
 | `-n LIMIT` | Number of lines, instead of `-e` |
 | `--col N` | Only line `START`, from column `N` on, without the line limit |
+| `-N` | Only the code, without line numbers |
 | `--json` | One JSON object, with the next command as an argument array |
 
 - Output stops at a line boundary when the budget is spent. `next:` is the
@@ -107,13 +108,31 @@ file called `search` is read with `ard ./search`.
 - A file with a NUL byte in its first 4 KB is refused as binary.
 - Files are streamed, so memory use does not depend on their size.
 
+### Without line numbers
+
+`-N` (`--no-line-number`) is for code that is only read, not edited or cited. It adds
+almost nothing to the text of the file, and works for `ard symbol` as well:
+
+```console
+$ ard src/budget.rs:40-41,49-50 -N
+src/budget.rs:40-41 of 323
+/// Characters the truncation marker can take, with room to spare.
+const MARKER_ROOM: usize = 64;
+-- lines 49-50
+        return Cow::Borrowed(text);
+    }
+```
+
+A line with `--` stands between the code and commands such as `next:`, which keep the
+option. JSON always has the line numbers.
+
 ### Several places at once
 
 A file can be followed by the lines to read, and there can be more than one:
 
 ```console
 $ ard src/budget.rs:40-41,49-51 src/lib.rs:1-3
-src/budget.rs | 2 ranges of 322 lines
+src/budget.rs | 2 ranges of 323 lines
 40	/// Characters the truncation marker can take, with room to spare.
 41	const MARKER_ROOM: usize = 64;
 --
@@ -145,6 +164,8 @@ src/lib.rs:1-3 of 21
   fields that `data` has for one file, or an `error`, or `"skipped": true` if the
   budget was spent before.
 - An existing file whose name looks like `a.rs:40` is read whole.
+- With `-N`, the first line gives the first range, and a line such as
+  `-- lines 80-95` starts each one after it.
 - PowerShell splits arguments at commas, so `'a.rs:10-40,80-95'` needs quotes there.
 
 ## Outlines and symbols
@@ -153,7 +174,7 @@ src/lib.rs:1-3 of 21
 
 ```console
 $ ard outline src/budget.rs --max-chars 400
-src/budget.rs | 322 lines | symbols 1-5 of 30 | truncated
+src/budget.rs | 323 lines | symbols 1-5 of 30 | truncated
 10-15	struct ClippedLine | pub struct ClippedLine<'a>
 17-25	impl fmt::Display for ClippedLine | impl fmt::Display for ClippedLine<'_>
 18-24	  method ClippedLine::fmt | fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result

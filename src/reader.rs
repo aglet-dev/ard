@@ -14,6 +14,7 @@ use serde::Serialize;
 use crate::budget::{Budget, ClippedLine, elide_middle};
 use crate::config::{Config, Overrides};
 use crate::encoding;
+use crate::errors::Lines;
 use crate::language::Language;
 use crate::model::{Envelope, Error, ErrorCode};
 use crate::resume::{self, Resume, command_line, json_args};
@@ -21,6 +22,8 @@ use crate::syntax;
 
 /// Header and hints share 500 characters, not counting paths in commands.
 pub(crate) const MAX_HEADER_PATH: usize = 120;
+/// Of an open range, for the room that its last line number takes.
+const MAX_LINE: usize = 9_999_999;
 
 /// What to read. Lines and columns start at 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,7 +132,7 @@ pub fn read(path: &Path, selection: Selection, config: &Config) -> Result<Readin
             ([Span { start: line, end }], None, col)
         }
     };
-    let (reading, _) = scan_file(path, &spans, last, col, budget)?;
+    let (reading, _) = scan_file(path, &spans, last, col, budget, config)?;
     Ok(reading)
 }
 
@@ -139,8 +142,9 @@ pub(crate) fn read_spans(
     path: &Path,
     spans: &[Span],
     budget: Budget,
+    config: &Config,
 ) -> Result<(Reading, Budget), Error> {
-    scan_file(path, &in_order(spans), None, 1, budget)
+    scan_file(path, &in_order(spans), None, 1, budget, config)
 }
 
 /// `last` replaces the ranges by the last lines of the file. `spans` holds at
@@ -151,6 +155,7 @@ fn scan_file(
     last: Option<usize>,
     col: usize,
     budget: Budget,
+    config: &Config,
 ) -> Result<(Reading, Budget), Error> {
     spans.iter().try_for_each(|span| span.check())?;
     let failed = |error| cannot_read(path, &error);
@@ -159,7 +164,7 @@ fn scan_file(
         return Err(binary(path));
     };
     let mut scan = |spans: &[Span]| {
-        let new = || Scanner::new(spans, col, budget.clone());
+        let new = || Scanner::new(spans, col, budget.clone(), config.no_line_numbers);
         let mut scanner = new();
         let mut decoded = encoding::decode(&mut file, encoding, |text| scanner.push(text));
         if let Ok(None) = decoded {
@@ -346,10 +351,35 @@ pub(crate) fn line_prefix(n: usize, mark: &str) -> String {
 /// Stands between lines that do not follow each other.
 pub(crate) const GAP: &str = "--";
 
+/// The same where lines have no numbers: tells which ones follow.
+fn gap_before(lines: &[Line]) -> String {
+    let next = first_range(lines);
+    format!("{GAP} lines {}", line_range(next.start, next.end))
+}
+
+/// Lines up to the first gap. `lines` is not empty.
+fn first_range(lines: &[Line]) -> Lines {
+    let follows = lines
+        .windows(2)
+        .take_while(|pair| pair[1].n == pair[0].n + 1);
+    let start = lines[0].n;
+    Lines {
+        start,
+        end: start + follows.count(),
+    }
+}
+
+/// Keeps commands apart from code that has no line numbers.
+pub(crate) fn push_end_of_code(out: &mut String, limits: &Overrides) {
+    if limits.no_line_numbers {
+        let _ = writeln!(out, "{GAP}");
+    }
+}
+
 impl Reading {
     /// Text output: header, numbered lines, then a command for hidden text.
     pub fn to_text(&self, path: &Path, limits: &Overrides) -> String {
-        let mut out = self.header();
+        let mut out = self.header(limits);
         out.push('\n');
         self.push_body(&mut out, path, limits);
         if let Some(command) = self.outline_hint(path) {
@@ -360,18 +390,26 @@ impl Reading {
 
     /// The numbered lines, and the commands for hidden text.
     pub(crate) fn push_body(&self, out: &mut String, path: &Path, limits: &Overrides) {
-        self.push_lines(out);
+        self.push_lines(out, limits);
+        if !self.hidden.is_empty() {
+            push_end_of_code(out, limits);
+        }
         self.push_hints(out, path, limits);
     }
 
-    fn push_lines(&self, out: &mut String) {
+    fn push_lines(&self, out: &mut String, limits: &Overrides) {
         let mut before = None;
-        for line in &self.data.lines {
-            if before.is_some_and(|before| line.n > before + 1) {
+        for (index, line) in self.data.lines.iter().enumerate() {
+            let is_apart = before.is_some_and(|before| line.n > before + 1);
+            before = Some(line.n);
+            if is_apart && limits.no_line_numbers {
+                let _ = writeln!(out, "{}", gap_before(&self.data.lines[index..]));
+            } else if is_apart {
                 let _ = writeln!(out, "{GAP}");
             }
-            before = Some(line.n);
-            *out += &line_prefix(line.n, "");
+            if !limits.no_line_numbers {
+                *out += &line_prefix(line.n, "");
+            }
             let shown = ClippedLine {
                 text: &line.text,
                 truncated_chars: line.truncated_chars,
@@ -383,12 +421,16 @@ impl Reading {
     /// One of several files: header, numbered lines, and commands for the ends
     /// of long lines. What was not reached is left to the caller.
     pub(crate) fn push_section(&self, out: &mut String, path: &Path, limits: &Overrides) {
-        *out += &self.header();
+        *out += &self.header(limits);
         out.push('\n');
-        self.push_lines(out);
+        self.push_lines(out, limits);
         let cut = self.hidden.iter();
         let cut = cut.filter(|hidden| matches!(hidden, Resume::Column { .. }));
-        push_cut_lines(out, &cut.collect::<Vec<_>>(), path, limits);
+        let cut: Vec<&Resume> = cut.collect();
+        if !cut.is_empty() {
+            push_end_of_code(out, limits);
+        }
+        push_cut_lines(out, &cut, path, limits);
     }
 
     /// The command for the outline, if lines were left out.
@@ -409,7 +451,7 @@ impl Reading {
 
     /// Where the lines are, in the form that `ard read` takes. The rest is said
     /// only if it is out of the ordinary.
-    fn header(&self) -> String {
+    fn header(&self, limits: &Overrides) -> String {
         let data = &self.data;
         let total = data.total_lines;
         let gaps = data.lines.windows(2);
@@ -424,6 +466,10 @@ impl Reading {
                     data.col,
                     last + line.truncated_chars
                 )
+            }
+            _ if gaps > 0 && limits.no_line_numbers => {
+                let first = first_range(&data.lines);
+                format!(":{} of {total}", line_range(first.start, first.end))
             }
             _ if gaps > 0 => format!(" | {} ranges of {}", gaps + 1, plural(total, "line")),
             _ => format!(":{} of {total}", line_range(data.start, data.end)),
@@ -484,6 +530,7 @@ struct Scanner {
     /// The ranges after it.
     later: VecDeque<Span>,
     col: usize,
+    no_line_numbers: bool,
 
     /// Number of the line being received.
     line: usize,
@@ -507,7 +554,7 @@ struct Scanner {
 
 impl Scanner {
     /// The ranges are in order and do not touch.
-    fn new(spans: &[Span], col: usize, budget: Budget) -> Self {
+    fn new(spans: &[Span], col: usize, budget: Budget, no_line_numbers: bool) -> Self {
         let mut scanner = Self {
             head_room: budget.head_chars(),
             budget,
@@ -515,6 +562,7 @@ impl Scanner {
             end: 0,
             later: spans.iter().copied().collect(),
             col,
+            no_line_numbers,
             line: 1,
             line_open: false,
             held_cr: false,
@@ -614,8 +662,19 @@ impl Scanner {
             self.too_short = Some(self.col - 1 - self.skip);
         }
         let is_after_gap = self.lines.last().is_some_and(|last| self.line > last.n + 1);
-        let gap = if is_after_gap { GAP.len() + 1 } else { 0 };
-        let prefix = gap + line_prefix(self.line, "").len();
+        let prefix = if self.no_line_numbers {
+            // The last line of the range is not known yet, so this may be a
+            // little too much.
+            let range = Lines {
+                start: self.line,
+                end: self.end.min(MAX_LINE),
+            };
+            let gap = format!("{GAP} lines {}\n", line_range(range.start, range.end));
+            if is_after_gap { gap.len() } else { 0 }
+        } else {
+            let gap = if is_after_gap { GAP.len() + 1 } else { 0 };
+            gap + line_prefix(self.line, "").len()
+        };
         match self.budget.admit_head(prefix, &self.head, self.dropped) {
             Some(shown) => self.lines.push(Line {
                 n: self.line,
@@ -659,6 +718,7 @@ mod tests {
             max_chars: max_chars.try_into().ok(),
             max_line_len: max_line_len.try_into().ok(),
             max_matches: None,
+            no_line_numbers: false,
         };
         Config::resolve(&overrides, OnInvalid::Reject, |_| None).unwrap()
     }
@@ -673,7 +733,7 @@ mod tests {
             }
             Selection::Last { .. } => unreachable!(),
         };
-        Scanner::new(&[span], col, budget)
+        Scanner::new(&[span], col, budget, false)
     }
 
     fn scan(pieces: &[&str], selection: Selection, config: &Config) -> (Vec<String>, usize) {
@@ -771,7 +831,7 @@ mod tests {
         let text: String = (1..=30).map(|n| format!("line {n}\r\n")).collect();
         let spans = [span(2, Some(3)), span(7, Some(7)), span(28, None)];
         let read = |pieces: &[&str]| {
-            let mut scanner = Scanner::new(&spans, 1, Budget::new(&config(1000, 300)));
+            let mut scanner = Scanner::new(&spans, 1, Budget::new(&config(1000, 300)), false);
             pieces.iter().for_each(|piece| scanner.push(piece));
             assert_eq!(scanner.finish(), 30);
             scanner.lines.iter().map(|line| line.n).collect::<Vec<_>>()

@@ -35,6 +35,7 @@ fn help_tells_an_agent_which_command_to_use() {
         "ard read FILE -s 40 -e 80",
         "ard search PATTERN -W",
         "a.rs:10-40,80-95",
+        "add -N to 'read' or 'symbol'",
         "marked 'block'",
         "'next:'",
         "Exit codes: 0",

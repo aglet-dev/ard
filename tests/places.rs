@@ -281,3 +281,65 @@ fn long_lines_are_completed_file_by_file() {
         json!(["ard", "read", "a", "-s", "1", "--col", "301"])
     );
 }
+
+#[test]
+fn code_can_be_printed_without_line_numbers() {
+    let dir = files("places_plain");
+    let expected = "\
+a.rs:3-4 of 40
+a.rs 3
+a.rs 4
+-- lines 9
+a.rs 9
+-- lines 39-40
+a.rs 39
+a.rs 40
+b.txt:6 of 6
+b.txt 6
+";
+    let places = ["a.rs:3-4,9,39-", "b.txt:6"];
+    for option in ["-N", "--no-line-number"] {
+        let args = [&places[..], &[option]].concat();
+        assert_eq!(stdout(&dir, &args), expected);
+    }
+    // JSON does not change.
+    let plain = [&places[..], &["-N"]].concat();
+    assert_eq!(read_json(&dir, &plain), read_json(&dir, &places));
+    assert_eq!(
+        stdout(&dir, &["b.txt", "-N", "--max-chars", "17"]),
+        "b.txt:1-2 of 6 | truncated\nb.txt 1\nb.txt 2\n--\n\
+         next: ard read b.txt -s 3 --max-chars 17 -N\n"
+    );
+}
+
+#[test]
+fn commands_without_line_numbers_give_back_the_exact_text() {
+    let dir = files("places_plain_next");
+    let source = "one\n\n\n\tthree\n    four\n\n";
+    fs::write(dir.join("a.rs"), source).unwrap();
+    let rest: String = (20..=30).map(|n| format!("c d.rs {n}\n")).collect();
+    for max_chars in ["12", "40", "12000"] {
+        let mut args: Vec<String> = ["a.rs", "c d.rs:20-30", "-N", "--max-chars", max_chars]
+            .map(str::to_owned)
+            .to_vec();
+        let mut found = String::new();
+        for round in 0.. {
+            assert!(round < 100, "{args:?}");
+            let words: Vec<&str> = args.iter().map(String::as_str).collect();
+            let shown = stdout(&dir, &[&["read"], &words[..]].concat());
+            let code = shown.split("--\n").next().unwrap();
+            let is_code = |line: &&str| !line.contains(" of ");
+            let code: String = code.split_inclusive('\n').filter(is_code).collect();
+            assert!(code.len() <= max_chars.parse().unwrap(), "{shown}");
+            found += &code;
+            let json = read_json(&dir, &words);
+            let Some(next) = json["next"].as_array() else {
+                break;
+            };
+            let next = next[2..].iter().map(|arg| arg.as_str().unwrap().to_owned());
+            args = next.collect();
+            assert!(args.contains(&"-N".to_owned()));
+        }
+        assert_eq!(found, source.to_owned() + &rest, "{max_chars}");
+    }
+}

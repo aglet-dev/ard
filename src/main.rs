@@ -58,7 +58,8 @@ const PLANNED: [&str; 3] = ["batch", "pack", "mcp"];
         One command for several places is shorter than several commands. Use -W for a name\n\
         with few matches; if there may be many, search without it first.\n\n\
         Each line of code is printed as its number, a tab and the code. A mark after the\n\
-        number tells a match (:), an added (+) or a removed line (-).\n\n\
+        number tells a match (:), an added (+) or a removed line (-). To read code without\n\
+        editing or citing it, add -N to 'read' or 'symbol': that leaves the numbers out.\n\n\
         In a long source file, take the outline first, then only the symbols you need,\n\
         instead of reading all of it. Functions of 100 lines or more are listed with their\n\
         larger parts, marked 'block', so that you can read one of these.\n\n\
@@ -95,6 +96,8 @@ enum Command {
           ard read a.rs:10-40,80-95     two ranges of a file\n  \
           ard read a.rs:10-40 b.rs c.rs:200-  a range, a whole file, and from line 200 on\n  \
           ard read a.rs b.rs -n 30      the first 30 lines of each\n\n\
+        With -N, the code is printed as it is in the file. The first line still tells where\n\
+        it starts and ends, and a line such as '-- lines 80-95' starts the next range.\n\n\
         Output that does not fit the budget ends with the command that continues it.\n\
         Files that are not UTF-8 or UTF-16 with a byte order mark are decoded with a\n\
         guessed encoding, which the first line names. Invalid bytes in UTF-8 text are\n\
@@ -139,6 +142,10 @@ enum Command {
         /// Of several symbols with the name, print the innermost one that holds line N
         #[arg(long, value_name = "N", value_parser = config::parse_limit)]
         line: Option<NonZeroUsize>,
+
+        /// Print the code only, without line numbers
+        #[arg(short = 'N', long = "no-line-number")]
+        no_line_numbers: bool,
     },
 
     /// Find lines that match a regular expression
@@ -243,6 +250,10 @@ struct ReadArgs {
     #[arg(long, value_name = "N", value_parser = config::parse_limit)]
     #[arg(requires = "start", conflicts_with_all = ["end", "limit"])]
     col: Option<NonZeroUsize>,
+
+    /// Print the code only, without line numbers
+    #[arg(short = 'N', long = "no-line-number")]
+    no_line_numbers: bool,
 }
 
 #[derive(clap::Args)]
@@ -451,6 +462,7 @@ fn run(cli: &Cli, name: Option<&'static str>) -> Result<Output, Failure> {
         file,
         name: symbol,
         line,
+        ..
     } = &cli.command
     {
         return print_symbol(cli, file, symbol, *line).map(Output::from);
@@ -514,6 +526,13 @@ impl Cli {
             max_chars: self.max_chars,
             max_line_len: self.max_line_len,
             max_matches: None,
+            no_line_numbers: match &self.command {
+                Command::Read(args) => args.no_line_numbers,
+                Command::Symbol {
+                    no_line_numbers, ..
+                } => *no_line_numbers,
+                _ => false,
+            },
         }
     }
 
