@@ -9,7 +9,7 @@
 //! total tells whether to go on or to search for something narrower. Behind the
 //! last match that is shown, matches are only counted.
 
-mod grep_syntax;
+pub mod grep_syntax;
 mod page;
 mod scan;
 

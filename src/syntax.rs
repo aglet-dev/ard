@@ -214,15 +214,40 @@ pub fn parse(path: &Path) -> Result<Outline, Error> {
     })
 }
 
-/// The symbols of text that is not on disk, such as the old version of a file,
-/// and whether it has syntax errors. `path` tells the language.
-pub(crate) fn parse_text(path: &Path, text: &str) -> Result<(Vec<Symbol>, bool), Error> {
+/// What was found in text that is not on disk, such as the old version of a
+/// file.
+#[derive(Debug)]
+pub struct Parsed {
+    pub language: Language,
+    pub symbols: Vec<Symbol>,
+    tree: Tree,
+}
+
+impl Parsed {
+    /// Whether the text has syntax errors.
+    pub fn has_errors(&self) -> bool {
+        self.tree.root_node().has_error()
+    }
+
+    /// Lines the grammar did not understand. `text` is what was parsed.
+    pub fn unparsed(&self, text: &str) -> Unparsed {
+        Unparsed::of(self.tree.root_node(), text)
+    }
+}
+
+/// `path` tells the language, and is not opened.
+pub fn parse_text(path: &Path, text: &str) -> Result<Parsed, Error> {
     let language = Language::supported(path)?;
     if text.len() as u64 > MAX_BYTES {
         return Err(too_large(path));
     }
-    let (tree, symbols) = symbols_of(text, language.refine(path, text));
-    Ok((symbols, tree.root_node().has_error()))
+    let language = language.refine(path, text);
+    let (tree, symbols) = symbols_of(text, language);
+    Ok(Parsed {
+        language,
+        symbols,
+        tree,
+    })
 }
 
 fn too_large(path: &Path) -> Error {
