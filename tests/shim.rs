@@ -1118,3 +1118,43 @@ fn places_with_absolute_paths_work_in_every_shell() {
         assert_eq!(lines[6], "1\tfoo");
     }
 }
+
+/// Git Bash also takes some of these for lists of paths.
+#[test]
+fn old_versions_of_files_can_be_named_in_every_shell() {
+    let sandbox = Sandbox::new("versions");
+    fill(&sandbox);
+    let git = |args: &[&str]| {
+        let settings = ["-c", "user.name=T", "-c", "user.email=t@example.com"];
+        let mut command = std::process::Command::new("git");
+        command
+            .args(settings)
+            .args(args)
+            .current_dir(sandbox.work());
+        assert!(command.status().unwrap().success(), "{args:?}");
+    };
+    fs::create_dir(sandbox.work().join(".github")).unwrap();
+    fs::write(sandbox.work().join(".github/x.yml"), "x\n").unwrap();
+    git(&["init", "--quiet"]);
+    git(&["add", "--all"]);
+    git(&["commit", "--quiet", "--message=one"]);
+    git(&["branch", "origin/topic"]);
+    for version in [
+        "HEAD:a",
+        "HEAD^:a",
+        "HEAD~0:.github/x.yml",
+        "origin/topic:a",
+        "origin/topic:./a",
+        "origin/topic:.github/x.yml",
+    ] {
+        let script = format!("ard read '{version}'");
+        let result = sandbox.run(Some(Entry::Exec), Capture::Merged, &script);
+        if version == "HEAD^:a" {
+            let expected = "'HEAD^' is no revision of git";
+            assert!(result.stdout.contains(expected), "{result:?}");
+            continue;
+        }
+        assert_eq!(result.code, Some(0), "{version}: {result:?}");
+        assert!(result.stdout.starts_with(version), "{result:?}");
+    }
+}

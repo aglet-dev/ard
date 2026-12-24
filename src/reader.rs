@@ -5,7 +5,6 @@
 
 use std::collections::VecDeque;
 use std::fmt::Write;
-use std::fs::{self, File};
 use std::io;
 use std::path::Path;
 
@@ -13,6 +12,7 @@ use serde::Serialize;
 
 use crate::budget::{Budget, ClippedLine, elide_middle};
 use crate::config::{Config, Overrides};
+use crate::content::Content;
 use crate::encoding;
 use crate::errors::Lines;
 use crate::language::Language;
@@ -132,7 +132,21 @@ pub fn read(path: &Path, selection: Selection, config: &Config) -> Result<Readin
             ([Span { start: line, end }], None, col)
         }
     };
-    let (reading, _) = scan_file(path, &spans, last, col, budget, config)?;
+    spans.iter().try_for_each(|span| span.check())?;
+    let mut content = Content::open(path)?;
+    let (reading, _) = scan_file(path, &mut content, &spans, last, col, budget, config)?;
+    Ok(reading)
+}
+
+/// Reads lines of content that is open already. `path` is where it is from.
+pub(crate) fn read_lines(
+    path: &Path,
+    content: &mut Content,
+    span: Span,
+    config: &Config,
+) -> Result<Reading, Error> {
+    let budget = Budget::new(config);
+    let (reading, _) = scan_file(path, content, &[span], None, 1, budget, config)?;
     Ok(reading)
 }
 
@@ -144,33 +158,35 @@ pub(crate) fn read_spans(
     budget: Budget,
     config: &Config,
 ) -> Result<(Reading, Budget), Error> {
-    scan_file(path, &in_order(spans), None, 1, budget, config)
+    let spans = in_order(spans);
+    spans.iter().try_for_each(|span| span.check())?;
+    let mut content = Content::open(path)?;
+    scan_file(path, &mut content, &spans, None, 1, budget, config)
 }
 
 /// `last` replaces the ranges by the last lines of the file. `spans` holds at
 /// least one, in the order of the file.
 fn scan_file(
     path: &Path,
+    file: &mut Content,
     spans: &[Span],
     last: Option<usize>,
     col: usize,
     budget: Budget,
     config: &Config,
 ) -> Result<(Reading, Budget), Error> {
-    spans.iter().try_for_each(|span| span.check())?;
     let failed = |error| cannot_read(path, &error);
-    let mut file = open(path).map_err(failed)?;
-    let Some(mut encoding) = encoding::sniff(&mut file).map_err(failed)? else {
+    let Some(mut encoding) = encoding::sniff(file).map_err(failed)? else {
         return Err(binary(path));
     };
     let mut scan = |spans: &[Span]| {
         let new = || Scanner::new(spans, col, budget.clone(), config.no_line_numbers);
         let mut scanner = new();
-        let mut decoded = encoding::decode(&mut file, encoding, |text| scanner.push(text));
+        let mut decoded = encoding::decode(file, encoding, |text| scanner.push(text));
         if let Ok(None) = decoded {
-            encoding = encoding::identify(&mut file)?;
+            encoding = encoding::identify(file)?;
             scanner = new();
-            decoded = encoding::decode(&mut file, encoding, |text| scanner.push(text));
+            decoded = encoding::decode(file, encoding, |text| scanner.push(text));
         }
         let replacements = decoded?.unwrap_or_default();
         let total_lines = scanner.finish();
@@ -232,9 +248,7 @@ fn scan_file(
     });
     let hidden = not_reached.into_iter().chain(cut).collect();
     let has_outline = Language::supported(path).is_ok()
-        && file
-            .metadata()
-            .is_ok_and(|file| file.len() <= syntax::MAX_BYTES);
+        && file.size().is_ok_and(|length| length <= syntax::MAX_BYTES);
     let end = scanner.lines.last().map_or(0, |line| line.n);
     let reading = Reading {
         data: ReadData {
@@ -255,19 +269,6 @@ fn scan_file(
         has_outline,
     };
     Ok((reading, scanner.budget))
-}
-
-/// Opens a regular file. Anything else could block, or never end, and could
-/// not be read again by the next command.
-pub(crate) fn open(path: &Path) -> io::Result<File> {
-    let kind = fs::metadata(path)?;
-    if kind.is_dir() {
-        return Err(io::Error::other("it is a directory"));
-    }
-    if !kind.is_file() {
-        return Err(io::Error::other("it is not a regular file"));
-    }
-    File::open(path)
 }
 
 pub(crate) fn cannot_read(path: &Path, error: &io::Error) -> Error {

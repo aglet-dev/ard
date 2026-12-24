@@ -94,19 +94,6 @@ pub fn outline_args(path: &Path) -> Vec<OsString> {
     vec!["ard".into(), "outline".into(), operand(path)]
 }
 
-/// Selects one of several symbols with the same name.
-pub fn symbol_args(path: &Path, name: &str, line: usize) -> Vec<OsString> {
-    let line = line.to_string();
-    vec![
-        "ard".into(),
-        "symbol".into(),
-        operand(path),
-        name.into(),
-        "--line".into(),
-        line.into(),
-    ]
-}
-
 /// Keeps a path that starts with a dash from being read as an option.
 pub(crate) fn operand(path: &Path) -> OsString {
     if path.as_os_str().as_encoded_bytes().starts_with(b"-") {

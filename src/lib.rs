@@ -3,9 +3,11 @@
 pub mod blocks;
 pub mod budget;
 pub mod config;
+pub mod content;
 pub mod diff;
 pub mod encoding;
 pub mod errors;
+pub mod history;
 pub mod language;
 pub mod model;
 pub mod outline;

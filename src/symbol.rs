@@ -1,21 +1,23 @@
 //! Prints one symbol, found by its name.
 
+use std::ffi::OsString;
 use std::fmt::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
 use crate::budget::{Budget, elide_middle};
 use crate::config::{Config, Overrides};
+use crate::content::Content;
 use crate::errors::{Lines, Unparsed};
 use crate::language::Language;
 use crate::model::{Envelope, Error, ErrorCode};
 use crate::outline::{Entry, entries, push_entries};
-use crate::reader::{self, ReadData, Reading, Selection, encoding_cell, header_path};
+use crate::reader::{self, ReadData, Reading, Span, encoding_cell, header_path};
 use crate::reader::{line_range, plural, push_end_of_code, truncation_note};
-use crate::resume::{command_line, json_args, outline_args, symbol_args};
+use crate::resume::{command_line, json_args, operand, outline_args};
 use crate::similar;
-use crate::syntax::{self, Kind, Symbol};
+use crate::syntax::{self, Kind, Outline, Symbol};
 
 const MAX_SUGGESTIONS: usize = 5;
 /// Header and hints share 500 characters.
@@ -69,6 +71,11 @@ pub struct Choices {
     pub suggestions: Vec<String>,
     #[serde(skip)]
     left_out: usize,
+    /// The command that was run, up to the name. Selects a candidate, too.
+    #[serde(skip)]
+    command: Vec<OsString>,
+    #[serde(skip)]
+    file: PathBuf,
 }
 
 #[derive(Debug)]
@@ -94,7 +101,48 @@ pub fn symbol(
     line: Option<usize>,
     config: &Config,
 ) -> Result<Extract, NotFound> {
-    let source = syntax::parse(path)?;
+    let mut content = Content::open(path)?;
+    let source = syntax::parse_content(path, &mut content)?;
+    let One {
+        symbol,
+        declarations,
+    } = one(
+        &source,
+        path,
+        name,
+        line,
+        &["ard".into(), "symbol".into(), operand(path)],
+        config,
+    )?;
+    let span = Span {
+        start: symbol.start,
+        end: Some(symbol.end),
+    };
+    Ok(Extract {
+        language: source.language,
+        unparsed: source.unparsed.clone(),
+        declarations,
+        symbol: Position::of(symbol),
+        reading: reader::read_lines(path, &mut content, span, config)?,
+    })
+}
+
+/// The symbol that a name stands for.
+pub(crate) struct One<'a> {
+    pub symbol: &'a Symbol,
+    pub declarations: Vec<Lines>,
+}
+
+/// Finds one symbol in a file. Otherwise, the error has something to choose
+/// from. `command` is what was run, up to the name.
+pub(crate) fn one<'a>(
+    source: &'a Outline,
+    path: &Path,
+    name: &str,
+    line: Option<usize>,
+    command: &[OsString],
+    config: &Config,
+) -> Result<One<'a>, NotFound> {
     let query = Name::new(name, source.language);
     let Found { matches, selected } = find(&source.symbols, &query, line);
     let choices = |candidates: &[&Symbol], suggestions: Vec<String>| {
@@ -111,6 +159,8 @@ pub fn symbol(
             left_out: candidates.len() - shown.len(),
             candidates: shown,
             suggestions,
+            command: command.to_vec(),
+            file: path.to_owned(),
         }))
     };
     let shown_path = path.display();
@@ -153,29 +203,17 @@ pub fn symbol(
             choices: choices(&selected, Vec::new()),
         });
     }
-    let selection = Selection::Lines {
-        start: first.start,
-        end: Some(first.end),
-    };
     let declarations = matches.iter().filter(|other| {
         other.is_declaration && other.name == first.name && other.start != first.start
     });
-    Ok(Extract {
-        language: source.language,
-        unparsed: source.unparsed.clone(),
+    Ok(One {
+        symbol: first,
         declarations: declarations
             .map(|other| Lines {
                 start: other.start,
                 end: other.end,
             })
             .collect(),
-        symbol: Position {
-            kind: first.kind,
-            name: first.name.clone(),
-            start: first.start,
-            end: first.end,
-        },
-        reading: reader::read(path, selection, config)?,
     })
 }
 
@@ -333,21 +371,40 @@ impl Extract {
     }
 }
 
+impl Position {
+    pub(crate) fn of(symbol: &Symbol) -> Self {
+        Self {
+            kind: symbol.kind,
+            name: symbol.name.clone(),
+            start: symbol.start,
+            end: symbol.end,
+        }
+    }
+}
+
 impl Choices {
+    /// Selects one of several symbols with the same name.
+    fn select_args(&self, name: &str, line: usize) -> Vec<OsString> {
+        let mut args = self.command.clone();
+        args.extend([name.into(), "--line".into()]);
+        args.push(line.to_string().into());
+        args
+    }
+
     /// What follows the error message in text output.
-    pub fn to_text(&self, path: &Path, name: &str) -> String {
+    pub fn to_text(&self, name: &str) -> String {
         let mut out = String::new();
         push_entries(&mut out, &self.candidates);
         if !self.suggestions.is_empty() {
             let _ = writeln!(out, "similar: {}", self.suggestions.join(", "));
         }
         if let Some(first) = self.candidates.first()
-            && let Some(command) = command_line(&symbol_args(path, name, first.start))
+            && let Some(command) = command_line(&self.select_args(name, first.start))
         {
             let _ = writeln!(out, "select one: {command}");
         }
         if (self.left_out > 0 || self.candidates.is_empty())
-            && let Some(command) = command_line(&outline_args(path))
+            && let Some(command) = command_line(&outline_args(&self.file))
         {
             let left_out = match self.left_out {
                 0 => String::new(),
@@ -358,11 +415,12 @@ impl Choices {
         out
     }
 
-    pub fn to_envelope(self, error: Error, path: &Path) -> Envelope<Self> {
+    pub fn to_envelope(self, command: &'static str, error: Error) -> Envelope<Self> {
         let is_truncated = self.left_out > 0;
-        let envelope = Envelope::failure_with("symbol", error, self);
+        let outline = outline_args(&self.file);
+        let envelope = Envelope::failure_with(command, error, self);
         if is_truncated {
-            envelope.truncated(json_args(&outline_args(path)))
+            envelope.truncated(json_args(&outline))
         } else {
             envelope
         }

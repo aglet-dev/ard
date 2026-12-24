@@ -12,7 +12,7 @@ use super::patch::{self, FilePatch, Op};
 use super::vcs::{Change, Status, failure, in_calls, path_from_bytes, run, usage};
 use crate::model::Error;
 
-const ON_THE_SIDE: &str = "--no-integrate-operation";
+pub const ON_THE_SIDE: &str = "--no-integrate-operation";
 
 pub struct Jj {
     root: PathBuf,
@@ -168,7 +168,7 @@ impl Jj {
 }
 
 /// `root:"dir/a b.rs"`, which stands for that path and nothing else.
-fn fileset(kind: &str, path: &Path) -> Result<String, Error> {
+pub fn fileset(kind: &str, path: &Path) -> Result<String, Error> {
     let Some(text) = path.to_str() else {
         return Err(usage(format!(
             "jj takes only paths in UTF-8, unlike '{}'",
@@ -192,7 +192,7 @@ fn fileset(kind: &str, path: &Path) -> Result<String, Error> {
 /// jj names the operation it left out of its log:
 /// `Snapshot operation left uncommitted because ... was requested: 0cd51e6cfb47`.
 /// Without it, every call records the working copy again.
-fn operation_in(notes: &str) -> Option<String> {
+pub fn operation_in(notes: &str) -> Option<String> {
     let line = notes
         .lines()
         .rev()
@@ -202,7 +202,7 @@ fn operation_in(notes: &str) -> Option<String> {
     is_id.then(|| id.to_owned())
 }
 
-fn explained(error: Error) -> Error {
+pub fn explained(error: Error) -> Error {
     if error.message.contains(ON_THE_SIDE) && error.message.contains("unexpected argument") {
         return failure("jj 0.41 or newer is needed: older ones cannot compare without recording");
     }
