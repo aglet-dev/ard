@@ -13,6 +13,7 @@ use serde::Serialize;
 
 use crate::budget::{Budget, ClippedLine, elide_middle};
 use crate::config::{Config, Overrides};
+use crate::document::{self, Format};
 use crate::encoding;
 use crate::errors::Lines;
 use crate::language::Language;
@@ -80,6 +81,9 @@ pub(crate) fn in_order(spans: &[Span]) -> Vec<Span> {
 pub struct ReadData {
     /// The path as given; bytes that are not Unicode are replaced.
     pub path: String,
+    /// `notebook` or `pdf`, if the text was taken out of such a file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<&'static str>,
     pub encoding: String,
     pub encoding_guessed: bool,
     /// Malformed byte sequences in the whole file. Each is shown as U+FFFD.
@@ -94,11 +98,26 @@ pub struct ReadData {
     pub lines: Vec<Line>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Line {
     pub n: usize,
     pub text: String,
     pub truncated_chars: usize,
+    /// Says something about the lines after it, and is not part of the file.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub heading: bool,
+}
+
+/// What the lines of a document are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum View {
+    Notebook {
+        cells: usize,
+        /// The numbers count the lines shown, not those of the file.
+        is_renumbered: bool,
+    },
+    /// Each line is the text of a page, which holds line breaks.
+    Pdf,
 }
 
 #[derive(Debug)]
@@ -112,7 +131,13 @@ pub struct Reading {
     /// Some of the ranges are past the end of the file.
     pub(crate) past_end: Option<Error>,
     /// `ard outline` can be used on the file.
-    has_outline: bool,
+    pub(crate) has_outline: bool,
+    /// Set if this is not the file as it is.
+    pub(crate) view: Option<View>,
+    /// Part of the header.
+    pub(crate) note: Option<String>,
+    /// The file could be read as a document as well.
+    pub(crate) is_raw: bool,
 }
 
 pub fn read(path: &Path, selection: Selection, config: &Config) -> Result<Reading, Error> {
@@ -160,8 +185,30 @@ fn scan_file(
     spans.iter().try_for_each(|span| span.check())?;
     let failed = |error| cannot_read(path, &error);
     let mut file = open(path).map_err(failed)?;
+    let format = Format::of(path, &mut file).map_err(failed)?;
+    let is_raw = config.raw || (format == Some(Format::Notebook) && col > 1);
+    let mut note = None;
+    if let Some(format) = format.filter(|_| !is_raw && last.is_none()) {
+        let request = document::Request {
+            path,
+            spans,
+            budget: budget.clone(),
+            config,
+            col,
+        };
+        match document::read(format, &mut file, request)? {
+            document::Outcome::Read(reading) => return Ok(*reading),
+            document::Outcome::Plain(reason) => note = Some(reason),
+        }
+    }
     let Some(mut encoding) = encoding::sniff(&mut file).map_err(failed)? else {
-        return Err(binary(path));
+        let mut error = binary(path);
+        if format == Some(Format::Pdf)
+            && let Some(command) = command_line(&resume::read_args(path))
+        {
+            error.message += &format!("; this prints its text: {command}");
+        }
+        return Err(error);
     };
     let mut scan = |spans: &[Span]| {
         let new = || Scanner::new(spans, col, budget.clone(), config.no_line_numbers);
@@ -190,22 +237,9 @@ fn scan_file(
     };
     let (scanner, replacements, total_lines) = scan(spans).map_err(failed)?;
 
-    // Line 1 of an empty file is where reading it starts, not past its end.
+    let past_end = past_end(path, spans, total_lines, "line")?;
     let exists = |span: &&Span| span.start <= total_lines.max(1);
-    let past_end = spans.iter().find(|span| !exists(span)).map(|span| {
-        let message = format!(
-            "start line {} is past the end of '{}', which has {}",
-            span.start,
-            path.display(),
-            plural(total_lines, "line")
-        );
-        Error::new(ErrorCode::Usage, message)
-    });
-    // They are in order, so all are past the end if the first one is.
-    let start = match (spans.first().filter(exists), &past_end) {
-        (None, Some(error)) => return Err(error.clone()),
-        (first, _) => first.map_or(1, |span| span.start),
-    };
+    let start = spans.first().map_or(1, |span| span.start);
     if let Some(length) = scanner.too_short {
         let columns = plural(length, "column");
         let message = format!("column {col} is past the end of line {start}, which has {columns}");
@@ -239,6 +273,7 @@ fn scan_file(
     let reading = Reading {
         data: ReadData {
             path: path.to_string_lossy().into_owned(),
+            format: None,
             encoding: encoding.name(),
             encoding_guessed: encoding.is_guessed(),
             replacements,
@@ -253,8 +288,37 @@ fn scan_file(
         rest,
         past_end,
         has_outline,
+        view: None,
+        is_raw: format.is_some() && note.is_none(),
+        note,
     };
     Ok((reading, scanner.budget))
+}
+
+/// The error for the first of the ranges that starts past the end, which are in
+/// order. Fails if all of them do.
+pub(crate) fn past_end(
+    path: &Path,
+    spans: &[Span],
+    total: usize,
+    unit: &str,
+) -> Result<Option<Error>, Error> {
+    // Line 1 of an empty file is where reading it starts, not past its end.
+    let is_past = |span: &&Span| span.start > total.max(1);
+    let Some(past) = spans.iter().find(is_past) else {
+        return Ok(None);
+    };
+    let message = format!(
+        "start {unit} {} is past the end of '{}', which has {}",
+        past.start,
+        path.display(),
+        plural(total, unit)
+    );
+    let error = Error::new(ErrorCode::Usage, message);
+    match spans.first().filter(is_past) {
+        Some(_) => Err(error),
+        None => Ok(Some(error)),
+    }
 }
 
 /// Opens a regular file. Anything else could block, or never end, and could
@@ -390,6 +454,10 @@ impl Reading {
 
     /// The numbered lines, and the commands for hidden text.
     pub(crate) fn push_body(&self, out: &mut String, path: &Path, limits: &Overrides) {
+        if let Some(view) = self.view {
+            self.push_document(out, view, limits);
+            return self.push_hints(out, path, limits);
+        }
         self.push_lines(out, limits);
         if !self.hidden.is_empty() {
             push_end_of_code(out, limits);
@@ -418,16 +486,50 @@ impl Reading {
         }
     }
 
+    /// Headings have no numbers, as nothing in the file looks like them.
+    fn push_document(&self, out: &mut String, view: View, limits: &Overrides) {
+        let mut lines = self.data.lines.iter().peekable();
+        while let Some(line) = lines.next() {
+            let shown = ClippedLine {
+                text: &line.text,
+                truncated_chars: line.truncated_chars,
+            };
+            if line.heading && view == View::Pdf {
+                // Pages that say the same, such as those of a scan, are one line.
+                let mut last = line.n;
+                while let Some(next) = lines.next_if(|next| next.heading && next.text == line.text)
+                {
+                    last = next.n;
+                }
+                let pages = if last > line.n { "pages" } else { "page" };
+                let range = line_range(line.n, last);
+                let _ = writeln!(out, "{GAP} {pages} {range}: {shown}");
+            } else if view == View::Pdf {
+                let _ = writeln!(out, "{GAP} page {}\n{shown}", line.n);
+            } else if line.heading {
+                let _ = writeln!(out, "{GAP} {shown}");
+            } else if limits.no_line_numbers {
+                let _ = writeln!(out, "{shown}");
+            } else {
+                let _ = writeln!(out, "{}{shown}", line_prefix(line.n, ""));
+            }
+        }
+    }
+
     /// One of several files: header, numbered lines, and commands for the ends
     /// of long lines. What was not reached is left to the caller.
     pub(crate) fn push_section(&self, out: &mut String, path: &Path, limits: &Overrides) {
         *out += &self.header(limits);
         out.push('\n');
-        self.push_lines(out, limits);
+        match self.view {
+            Some(view) => self.push_document(out, view, limits),
+            None => self.push_lines(out, limits),
+        }
         let cut = self.hidden.iter();
-        let cut = cut.filter(|hidden| matches!(hidden, Resume::Column { .. }));
+        let cut = cut.filter(|hidden| !matches!(hidden, Resume::Line { .. }));
         let cut: Vec<&Resume> = cut.collect();
-        if !cut.is_empty() {
+        let limits = &self.limits(limits);
+        if !cut.is_empty() && self.view.is_none() {
             push_end_of_code(out, limits);
         }
         push_cut_lines(out, &cut, path, limits);
@@ -441,7 +543,8 @@ impl Reading {
     }
 
     pub fn to_envelope(self, path: &Path, limits: &Overrides) -> Envelope<ReadData> {
-        let next = self.hidden.first().map(|next| next.args(path, limits));
+        let next = self.hidden.first();
+        let next = next.map(|next| next.args(path, &self.limits(limits)));
         let envelope = Envelope::success("read", self.data);
         match next {
             Some(args) => envelope.truncated(json_args(&args)),
@@ -449,10 +552,21 @@ impl Reading {
         }
     }
 
+    /// The next command must not read the file as a document if this one did not.
+    fn limits(&self, limits: &Overrides) -> Overrides {
+        Overrides {
+            raw: self.is_raw,
+            ..limits.clone()
+        }
+    }
+
     /// Where the lines are, in the form that `ard read` takes. The rest is said
     /// only if it is out of the ordinary.
     fn header(&self, limits: &Overrides) -> String {
         let data = &self.data;
+        if let Some(view) = self.view {
+            return self.document_header(view);
+        }
         let total = data.total_lines;
         let gaps = data.lines.windows(2);
         let gaps = gaps.filter(|pair| pair[1].n > pair[0].n + 1).count();
@@ -474,10 +588,42 @@ impl Reading {
             _ if gaps > 0 => format!(" | {} ranges of {}", gaps + 1, plural(total, "line")),
             _ => format!(":{} of {total}", line_range(data.start, data.end)),
         };
+        let note = self.note.as_ref();
         format!(
-            "{}{range}{}{}",
+            "{}{range}{}{}{}",
             header_path(&data.path),
             encoding_cell(&data.encoding, data.encoding_guessed, data.replacements),
+            note.map_or_else(String::new, |note| format!(" | {note}")),
+            truncation_note(!self.hidden.is_empty()),
+        )
+    }
+
+    /// Also says what the numbers mean, as an agent may edit by them.
+    fn document_header(&self, view: View) -> String {
+        let data = &self.data;
+        let range = line_range(data.start, data.end.max(data.start));
+        let what = match view {
+            View::Pdf => format!("{} | text of a PDF", plural(data.total_lines, "page")),
+            View::Notebook {
+                cells,
+                is_renumbered,
+            } => {
+                let numbers = if is_renumbered {
+                    "numbers count the lines shown, not those of the file"
+                } else {
+                    "numbers are lines of the file"
+                };
+                let cells = plural(cells, "cell");
+                let total = data.total_lines;
+                format!("{total} | notebook, {cells}; {numbers}; --raw shows its JSON")
+            }
+        };
+        let note = self.note.as_ref();
+        format!(
+            "{}:{range} of {what}{}{}{}",
+            header_path(&data.path),
+            encoding_cell(&data.encoding, data.encoding_guessed, data.replacements),
+            note.map_or_else(String::new, |note| format!(" | {note}")),
             truncation_note(!self.hidden.is_empty()),
         )
     }
@@ -485,6 +631,14 @@ impl Reading {
     /// Prints the next command and, when lines were cut, how to read the rest
     /// of the first one.
     fn push_hints(&self, out: &mut String, path: &Path, limits: &Overrides) {
+        // The shims show the file as it is, without being asked to.
+        if self.is_raw && !limits.raw && !self.hidden.is_empty() {
+            let command = command_line(&resume::read_args(path));
+            if let Some(command) = command {
+                let _ = writeln!(out, "cells and text output only: {command}");
+            }
+        }
+        let limits = &self.limits(limits);
         let Some((first, others)) = self.hidden.split_first() else {
             return;
         };
@@ -493,7 +647,14 @@ impl Reading {
         }
         let others: Vec<&Resume> = others.iter().collect();
         match first {
-            Resume::Column { .. } => push_cut_count(out, others.len()),
+            Resume::Column { .. } if self.view.is_none() => push_cut_count(out, others.len()),
+            Resume::Column { .. } => {
+                if let Some(next @ Resume::Line { .. }) = others.first()
+                    && let Some(command) = command_line(&next.args(path, limits))
+                {
+                    let _ = writeln!(out, "after that: {command}");
+                }
+            }
             _ => push_cut_lines(out, &others, path, limits),
         }
     }
@@ -505,10 +666,13 @@ pub(crate) fn push_cut_lines(out: &mut String, cut: &[&Resume], path: &Path, lim
     let Some((first, others)) = cut.split_first() else {
         return;
     };
-    if let Resume::Column { line, .. } = first
-        && let Some(command) = command_line(&first.args(path, limits))
-    {
-        let _ = writeln!(out, "rest of line {line}: {command}");
+    let label = match first {
+        Resume::Column { line, .. } => format!("rest of line {line}"),
+        Resume::Whole { line, .. } => format!("whole line {line}"),
+        _ => return,
+    };
+    if let Some(command) = command_line(&first.args(path, limits)) {
+        let _ = writeln!(out, "{label}: {command}");
     }
     push_cut_count(out, others.len());
 }
@@ -680,6 +844,7 @@ impl Scanner {
                 n: self.line,
                 text: shown.text.to_owned(),
                 truncated_chars: shown.truncated_chars,
+                heading: false,
             }),
             None => self.refused = Some(self.line),
         }
@@ -719,6 +884,7 @@ mod tests {
             max_line_len: max_line_len.try_into().ok(),
             max_matches: None,
             no_line_numbers: false,
+            raw: false,
         };
         Config::resolve(&overrides, OnInvalid::Reject, |_| None).unwrap()
     }

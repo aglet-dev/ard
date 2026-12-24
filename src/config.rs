@@ -22,6 +22,8 @@ pub struct Config {
     pub passthrough: bool,
     /// Text output shows code as it is in the file.
     pub no_line_numbers: bool,
+    /// Notebooks and PDF files are read as what they are, not as a document.
+    pub raw: bool,
 }
 
 /// Values given on the command line, which win over the environment.
@@ -32,6 +34,8 @@ pub struct Overrides {
     pub max_matches: Option<NonZeroUsize>,
     /// Has no variable: a plain `ard read` always has line numbers.
     pub no_line_numbers: bool,
+    /// Has no variable either.
+    pub raw: bool,
 }
 
 /// What to do with a variable that holds an invalid limit.
@@ -71,6 +75,7 @@ impl Config {
             )?,
             passthrough: env("ARD_PASSTHROUGH").is_some_and(|value| value != "0"),
             no_line_numbers: overrides.no_line_numbers,
+            raw: overrides.raw,
         })
     }
 }
@@ -127,6 +132,7 @@ mod tests {
                 max_matches: n(20),
                 passthrough: false,
                 no_line_numbers: false,
+                raw: false,
             }
         );
     }

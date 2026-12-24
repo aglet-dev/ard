@@ -271,6 +271,9 @@ impl Stream {
 /// A single NUL can turn up in the output of a command, and that cannot be read
 /// again. So it takes more of them than for a file.
 fn is_binary(start: &[u8]) -> bool {
+    if start.starts_with(b"%PDF-") {
+        return true;
+    }
     let is_odd = |byte: &&u8| matches!(byte, 0..=6 | 14..=26 | 28..=31);
     start.contains(&0) && start.iter().filter(is_odd).count() * 20 > start.len()
 }
@@ -636,6 +639,7 @@ mod tests {
         assert!(!is_binary(b""));
         assert!(!is_binary(b"plain text\n"));
         assert!(!is_binary(&[&[0][..], &[b'a'; 100]].concat()));
+        assert!(is_binary(b"%PDF-1.7\n1 0 obj\n"));
         assert!(is_binary(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01"));
     }
 
