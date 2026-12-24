@@ -124,11 +124,8 @@ impl Request {
 /// `src/a.rs` and `a.rs` are no names of symbols, whether they exist or not.
 fn looks_like_path(arg: &OsStr) -> bool {
     let is_operator = arg.to_str().is_some_and(|arg| arg.contains("operator"));
-    let has_separator = arg.as_encoded_bytes().iter().any(|byte| match byte {
-        b'/' => true,
-        b'\\' => cfg!(windows),
-        _ => false,
-    });
+    let is_separator = |byte: &u8| *byte == b'/' || (cfg!(windows) && *byte == b'\\');
+    let has_separator = arg.as_encoded_bytes().iter().any(is_separator);
     (has_separator && !is_operator) || Language::of(Path::new(arg)).is_some()
 }
 
