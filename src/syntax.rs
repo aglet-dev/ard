@@ -1,4 +1,5 @@
-//! Finds the symbols of a source file with Tree-sitter.
+//! Finds the symbols of a source file with Tree-sitter, and the sections of a
+//! Markdown file with `markdown.rs`.
 //!
 //! The queries in `queries/` say what to list. Their captures:
 //!
@@ -89,6 +90,7 @@ kinds! {
     Property "property",
     Protocol "protocol",
     Record "record",
+    Section "section",
     Static "static",
     Struct "struct",
     Trait "trait",
@@ -182,7 +184,8 @@ pub struct Outline {
     pub unparsed: Unparsed,
     pub symbols: Vec<Symbol>,
     /// Kept so that the caller decides whether to spend time on freeing it.
-    pub(crate) tree: Tree,
+    /// Markdown has none.
+    pub(crate) tree: Option<Tree>,
 }
 
 pub fn parse(path: &Path) -> Result<Outline, Error> {
@@ -201,7 +204,7 @@ pub fn parse(path: &Path) -> Result<Outline, Error> {
     let breaks = text.bytes().filter(|byte| *byte == b'\n').count();
     let open_line = !text.is_empty() && !text.ends_with('\n');
     let total_lines = breaks + usize::from(open_line);
-    let unparsed = Unparsed::of(tree.root_node(), &text);
+    let unparsed = unparsed(tree.as_ref(), &text);
     Ok(Outline {
         text,
         language,
@@ -220,19 +223,27 @@ pub fn parse(path: &Path) -> Result<Outline, Error> {
 pub struct Parsed {
     pub language: Language,
     pub symbols: Vec<Symbol>,
-    tree: Tree,
+    tree: Option<Tree>,
 }
 
 impl Parsed {
     /// Whether the text has syntax errors.
     pub fn has_errors(&self) -> bool {
-        self.tree.root_node().has_error()
+        let tree = self.tree.as_ref();
+        tree.is_some_and(|tree| tree.root_node().has_error())
     }
 
     /// Lines the grammar did not understand. `text` is what was parsed.
     pub fn unparsed(&self, text: &str) -> Unparsed {
-        Unparsed::of(self.tree.root_node(), text)
+        unparsed(self.tree.as_ref(), text)
     }
+}
+
+/// In Markdown, everything means something.
+fn unparsed(tree: Option<&Tree>, text: &str) -> Unparsed {
+    tree.map_or_else(Unparsed::default, |tree| {
+        Unparsed::of(tree.root_node(), text)
+    })
 }
 
 /// `path` tells the language, and is not opened.
@@ -272,7 +283,11 @@ fn decode(
     Ok((text, encoding, replacements.unwrap_or_default()))
 }
 
-fn symbols_of(text: &str, language: Language) -> (Tree, Vec<Symbol>) {
+fn symbols_of(text: &str, language: Language) -> (Option<Tree>, Vec<Symbol>) {
+    #[cfg(feature = "markdown")]
+    if language.is_markdown() {
+        return (None, crate::markdown::sections(text, language));
+    }
     let (grammar, query) = language.definition().expect("the language is supported");
     let query = Query::new(&grammar, query);
     let mut parser = Parser::new();
@@ -284,7 +299,7 @@ fn symbols_of(text: &str, language: Language) -> (Tree, Vec<Symbol>) {
         tree = swift::reparse(&mut parser, text, tree);
     }
     let symbols = Finder::run(text, language, &query, &tree);
-    (tree, symbols)
+    (Some(tree), symbols)
 }
 
 /// A symbol before it is put in its place among the others.

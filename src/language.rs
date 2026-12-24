@@ -1,6 +1,6 @@
 //! The languages of `ard outline`: file extensions, grammars and queries.
 //!
-//! A query in `queries/` names what to list. Its captures are explained in
+//! Markdown has no grammar here; see `markdown.rs`. A query in `queries/` names what to list. Its captures are explained in
 //! `syntax.rs`.
 
 use std::path::Path;
@@ -23,10 +23,13 @@ pub enum Language {
     Ruby,
     Kotlin,
     Swift,
+    Markdown,
+    /// Markdown with components, `.mdx`.
+    Mdx,
 }
 
 impl Language {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::Rust,
         Self::Python,
         Self::TypeScript,
@@ -40,6 +43,8 @@ impl Language {
         Self::Ruby,
         Self::Kotlin,
         Self::Swift,
+        Self::Markdown,
+        Self::Mdx,
     ];
 
     /// Judges by the extension alone. A `.h` file counts as C here; see
@@ -61,6 +66,9 @@ impl Language {
             "rb" | "rake" | "gemspec" | "ru" => Self::Ruby,
             "kt" | "kts" => Self::Kotlin,
             "swift" => Self::Swift,
+            // `.mdc` holds the rules of Cursor.
+            "md" | "markdown" | "mdown" | "mkd" | "mdc" => Self::Markdown,
+            "mdx" => Self::Mdx,
             _ => return None,
         })
     }
@@ -68,7 +76,7 @@ impl Language {
     /// Like `of`, for this build and with an error to show.
     pub fn supported(path: &Path) -> Result<Self, Error> {
         let language = Self::of(path);
-        if let Some(language) = language.filter(|language| language.definition().is_some()) {
+        if let Some(language) = language.filter(|language| language.is_included()) {
             return Ok(language);
         }
         let what = match (language, path.extension()) {
@@ -126,10 +134,34 @@ impl Language {
             Self::Ruby => "ruby",
             Self::Kotlin => "kotlin",
             Self::Swift => "swift",
+            Self::Markdown => "markdown",
+            Self::Mdx => "mdx",
         }
     }
 
-    /// Grammar and query, or `None` if the feature of the language is off.
+    pub fn is_markdown(self) -> bool {
+        matches!(self, Self::Markdown | Self::Mdx)
+    }
+
+    /// What the parts of a file are called.
+    pub fn noun(self) -> &'static str {
+        if self.is_markdown() {
+            "section"
+        } else {
+            "symbol"
+        }
+    }
+
+    /// Whether the feature of the language is on.
+    pub fn is_included(self) -> bool {
+        match self {
+            Self::Markdown | Self::Mdx => cfg!(feature = "markdown"),
+            _ => self.definition().is_some(),
+        }
+    }
+
+    /// Grammar and query, or `None` if the feature of the language is off, and
+    /// for Markdown, which is not parsed with Tree-sitter.
     pub fn definition(self) -> Option<(tree_sitter::Language, &'static str)> {
         macro_rules! definition {
             ($feature:literal, $grammar:expr, $query:literal) => {{
@@ -167,6 +199,7 @@ impl Language {
             Self::Ruby => definition!("ruby", tree_sitter_ruby::LANGUAGE, "ruby"),
             Self::Kotlin => definition!("kotlin", tree_sitter_kotlin::LANGUAGE, "kotlin"),
             Self::Swift => definition!("swift", tree_sitter_swift::LANGUAGE, "swift"),
+            Self::Markdown | Self::Mdx => None,
         }
     }
 
