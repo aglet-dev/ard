@@ -365,17 +365,15 @@ impl Parts {
     fn joint(&self, together: &[usize], text: &str) -> Option<Symbol> {
         let (first, last) = (*together.first()?, *together.last()?);
         let range = self.node(first).range.start..self.node(last).range.end;
-        let names = together.iter().map(|index| self.step(*index, text));
-        let (names, more) = shorten(names);
         let is_items = self.node(first).key.is_empty();
-        let mut signature = match together {
-            // The number says which one it is, and nothing about it.
-            _ if is_items => self.items(together.iter().copied(), together.len(), text),
-            _ => names,
+        let signature = if is_items {
+            self.items(together.iter().copied(), together.len(), text)
+        } else {
+            match shorten(together.iter().map(|index| self.step(*index, text))) {
+                (names, true) => format!("{names} | {} keys", together.len()),
+                (names, false) => names,
+            }
         };
-        if more && !is_items {
-            signature += &format!(" | {} keys", together.len());
-        }
         let is_one = together.len() == 1;
         Some(Symbol {
             kind: match (is_items, is_one) {
