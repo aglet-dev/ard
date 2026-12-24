@@ -30,8 +30,9 @@ fn help_tells_an_agent_which_command_to_use() {
     let (_, guide) = help.split_once("Which command to use:").unwrap();
     for part in [
         "ard search PATTERN",
+        "ard outline [DIR]",
         "ard outline FILE",
-        "ard symbol FILE NAME",
+        "ard symbol NAME...",
         "ard read FILE -s 40 -e 80",
         "ard search PATTERN -W",
         "a.rs:10-40,80-95",
