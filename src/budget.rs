@@ -173,6 +173,22 @@ impl Budget {
         shown
     }
 
+    /// The same budget for one line, of which this many characters are wanted.
+    pub fn for_line(&self, chars: usize) -> Self {
+        Self {
+            max_line_len: chars,
+            ..self.clone()
+        }
+    }
+
+    /// Goes on after what another one has handed out.
+    pub fn after(self, other: &Self) -> Self {
+        Self {
+            max_line_len: self.max_line_len,
+            ..other.clone()
+        }
+    }
+
     /// Refuses everything from now on, to stop at a better place than the end.
     pub fn exhaust(&mut self) {
         self.exhausted = true;

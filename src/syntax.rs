@@ -32,6 +32,7 @@ use serde::{Serialize, Serializer};
 use tree_sitter::{Node, Parser, Tree};
 
 use crate::blocks::{self, Block, blocks};
+use crate::data::Parts;
 use crate::encoding::{self, TextEncoding};
 use crate::errors::Unparsed;
 use crate::language::Language;
@@ -81,6 +82,10 @@ kinds! {
     Impl "impl",
     Indexer "indexer",
     Interface "interface",
+    Item "item",
+    Items "items",
+    Key "key",
+    Keys "keys",
     Macro "macro",
     Method "method",
     Module "module",
@@ -123,6 +128,11 @@ impl Kind {
                 | Self::Trait
                 | Self::Union
         )
+    }
+
+    /// Parts of JSON and the like.
+    pub(crate) fn is_data(self) -> bool {
+        matches!(self, Self::Item | Self::Items | Self::Key | Self::Keys)
     }
 
     /// Code whose variables are local.
@@ -184,8 +194,28 @@ pub struct Outline {
     pub unparsed: Unparsed,
     pub symbols: Vec<Symbol>,
     /// Kept so that the caller decides whether to spend time on freeing it.
-    /// Markdown has none.
-    pub(crate) tree: Option<Tree>,
+    pub(crate) tree: Structure,
+}
+
+/// What the symbols were found in.
+#[derive(Debug)]
+pub(crate) enum Structure {
+    Code(Tree),
+    /// Only a part of this is listed as symbols. The rest is found by name.
+    Data(Parts),
+    /// Markdown needs no more than its symbols.
+    None,
+}
+
+impl Structure {
+    /// Lines that were not understood. In Markdown, everything means something.
+    fn unparsed(&self, text: &str) -> Unparsed {
+        match self {
+            Self::Code(tree) => Unparsed::of(tree.root_node(), text),
+            Self::Data(parts) => parts.unparsed(),
+            Self::None => Unparsed::default(),
+        }
+    }
 }
 
 pub fn parse(path: &Path) -> Result<Outline, Error> {
@@ -204,7 +234,7 @@ pub fn parse(path: &Path) -> Result<Outline, Error> {
     let breaks = text.bytes().filter(|byte| *byte == b'\n').count();
     let open_line = !text.is_empty() && !text.ends_with('\n');
     let total_lines = breaks + usize::from(open_line);
-    let unparsed = unparsed(tree.as_ref(), &text);
+    let unparsed = tree.unparsed(&text);
     Ok(Outline {
         text,
         language,
@@ -223,32 +253,28 @@ pub fn parse(path: &Path) -> Result<Outline, Error> {
 pub struct Parsed {
     pub language: Language,
     pub symbols: Vec<Symbol>,
-    tree: Option<Tree>,
+    tree: Structure,
 }
 
 impl Parsed {
     /// Whether the text has syntax errors.
     pub fn has_errors(&self) -> bool {
-        let tree = self.tree.as_ref();
-        tree.is_some_and(|tree| tree.root_node().has_error())
+        match &self.tree {
+            Structure::Code(tree) => tree.root_node().has_error(),
+            Structure::Data(parts) => !parts.unparsed().is_empty(),
+            Structure::None => false,
+        }
     }
 
     /// Lines the grammar did not understand. `text` is what was parsed.
     pub fn unparsed(&self, text: &str) -> Unparsed {
-        unparsed(self.tree.as_ref(), text)
+        self.tree.unparsed(text)
     }
-}
-
-/// In Markdown, everything means something.
-fn unparsed(tree: Option<&Tree>, text: &str) -> Unparsed {
-    tree.map_or_else(Unparsed::default, |tree| {
-        Unparsed::of(tree.root_node(), text)
-    })
 }
 
 /// `path` tells the language, and is not opened.
 pub fn parse_text(path: &Path, text: &str) -> Result<Parsed, Error> {
-    let language = Language::supported(path)?;
+    let language = Language::with_symbols(path)?;
     if text.len() as u64 > MAX_BYTES {
         return Err(too_large(path));
     }
@@ -283,10 +309,15 @@ fn decode(
     Ok((text, encoding, replacements.unwrap_or_default()))
 }
 
-fn symbols_of(text: &str, language: Language) -> (Option<Tree>, Vec<Symbol>) {
+fn symbols_of(text: &str, language: Language) -> (Structure, Vec<Symbol>) {
+    if language.is_data() {
+        let parts = Parts::new(text, language);
+        let symbols = parts.symbols(text);
+        return (Structure::Data(parts), symbols);
+    }
     #[cfg(feature = "markdown")]
     if language.is_markdown() {
-        return (None, crate::markdown::sections(text, language));
+        return (Structure::None, crate::markdown::sections(text, language));
     }
     let (grammar, query) = language.definition().expect("the language is supported");
     let query = Query::new(&grammar, query);
@@ -299,7 +330,7 @@ fn symbols_of(text: &str, language: Language) -> (Option<Tree>, Vec<Symbol>) {
         tree = swift::reparse(&mut parser, text, tree);
     }
     let symbols = Finder::run(text, language, &query, &tree);
-    (Some(tree), symbols)
+    (Structure::Code(tree), symbols)
 }
 
 /// A symbol before it is put in its place among the others.

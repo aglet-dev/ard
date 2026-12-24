@@ -7,12 +7,14 @@
 
 mod flow;
 mod json;
+mod parts;
 mod toml;
 mod yaml;
 
 use std::ops::Range;
 
 use crate::language::Language;
+pub use parts::Parts;
 
 /// The tree of a file. Nodes are in the order of the file, so that everything
 /// in a node comes right after it.

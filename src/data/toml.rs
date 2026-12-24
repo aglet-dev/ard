@@ -3,7 +3,22 @@
 //! follow each other are its items, with the tables below them.
 
 use super::flow::{self, Dialect, key_end, line_end, skip_blank};
-use super::{Builder, Shape, Tree};
+use super::{Builder, Shape, Tree, plain_key};
+
+/// `a.b.c` for the key `a."b".c`.
+pub(super) fn plain_name(key: &str) -> String {
+    let mut name = String::new();
+    let mut at = 0;
+    loop {
+        let end = key_end(key.as_bytes(), at, b'.');
+        name += &plain_key(key[at..end].trim());
+        if end >= key.len() {
+            return name;
+        }
+        name.push('.');
+        at = end + 1;
+    }
+}
 
 pub(super) fn parse(text: &str) -> Tree {
     let bytes = text.as_bytes();

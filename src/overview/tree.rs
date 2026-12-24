@@ -120,7 +120,7 @@ impl Tree {
                 let link = kind.is_symlink().then(|| entry.path().read_link().ok());
                 parent.files.push(File {
                     path: path.to_path_buf(),
-                    language: Language::supported(path).ok().filter(|_| kind.is_file()),
+                    language: Language::with_symbols(path).ok().filter(|_| kind.is_file()),
                     link: link.flatten(),
                 });
             }

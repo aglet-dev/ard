@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use std::fmt::Write;
 use std::fs::{self, File};
 use std::io;
+use std::ops::RangeInclusive;
 use std::path::Path;
 
 use serde::Serialize;
@@ -170,6 +171,31 @@ pub(crate) fn read_spans(
     config: &Config,
 ) -> Result<(Reading, Budget), Error> {
     scan_file(path, &in_order(spans), None, 1, budget, config)
+}
+
+/// Reads a part of one line, to which the line limit does not apply.
+pub(crate) fn read_columns(
+    path: &Path,
+    line: usize,
+    columns: RangeInclusive<usize>,
+    budget: Budget,
+    config: &Config,
+) -> Result<(Reading, Budget), Error> {
+    let span = Span {
+        start: line,
+        end: Some(line),
+    };
+    let wanted = columns.end() + 1 - columns.start();
+    let for_line = budget.for_line(wanted);
+    let (mut reading, used) = scan_file(path, &[span], None, *columns.start(), for_line, config)?;
+    // What comes after the part in its line was not asked for.
+    if let [line] = &mut reading.data.lines[..]
+        && line.text.chars().count() == wanted
+    {
+        line.truncated_chars = 0;
+        reading.hidden.clear();
+    }
+    Ok((reading, budget.after(&used)))
 }
 
 /// `last` replaces the ranges by the last lines of the file. `spans` holds at

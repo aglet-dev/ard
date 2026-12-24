@@ -56,6 +56,16 @@ impl Language {
     /// Judges by the extension alone. A `.h` file counts as C here; see
     /// `refine`.
     pub fn of(path: &Path) -> Option<Self> {
+        // Lock files with names of their own, and files without an extension.
+        match path.file_name()?.to_str()? {
+            "Cargo.lock" | "poetry.lock" | "uv.lock" | "pdm.lock" | "Pipfile" => {
+                return Some(Self::Toml);
+            }
+            "composer.lock" | "Pipfile.lock" | "deno.lock" | "flake.lock" => {
+                return Some(Self::Json);
+            }
+            _ => {}
+        }
         let extension = path.extension()?.to_str()?.to_ascii_lowercase();
         Some(match extension.as_str() {
             "rs" => Self::Rust,
@@ -72,6 +82,11 @@ impl Language {
             "rb" | "rake" | "gemspec" | "ru" => Self::Ruby,
             "kt" | "kts" => Self::Kotlin,
             "swift" => Self::Swift,
+            "json" | "jsonc" | "json5" | "jsonl" | "ndjson" | "geojson" | "webmanifest" => {
+                Self::Json
+            }
+            "yaml" | "yml" => Self::Yaml,
+            "toml" => Self::Toml,
             // `.mdc` holds the rules of Cursor.
             "md" | "markdown" | "mdown" | "mkd" | "mdc" => Self::Markdown,
             "mdx" => Self::Mdx,
@@ -81,10 +96,23 @@ impl Language {
 
     /// Like `of`, for this build and with an error to show.
     pub fn supported(path: &Path) -> Result<Self, Error> {
-        let language = Self::of(path);
-        if let Some(language) = language.filter(|language| language.is_included()) {
-            return Ok(language);
-        }
+        Self::of(path)
+            .filter(|language| language.is_included())
+            .ok_or_else(|| Self::not_supported(path))
+    }
+
+    /// Like `supported`, for what needs functions, types or sections.
+    pub fn with_symbols(path: &Path) -> Result<Self, Error> {
+        Self::supported(path).and_then(|language| {
+            let is_fine = !language.is_data();
+            is_fine
+                .then_some(language)
+                .ok_or_else(|| Self::not_supported(path))
+        })
+    }
+
+    fn not_supported(path: &Path) -> Error {
+        let language = Self::of(path).filter(|language| !language.is_data());
         let what = match (language, path.extension()) {
             (Some(language), _) => format!("this build does not support {}", language.name()),
             (None, Some(extension)) => {
@@ -94,7 +122,7 @@ impl Language {
         };
         let instead = command_line(&read_args(path));
         let instead = instead.map_or(String::new(), |command| format!("; use '{command}'"));
-        Err(Error::new(ErrorCode::UnsupportedLanguage, what + &instead))
+        Error::new(ErrorCode::UnsupportedLanguage, what + &instead)
     }
 
     /// Tells C++ headers called `.h` from C by the declarations C lacks.
@@ -155,13 +183,22 @@ impl Language {
     /// Whether such files define functions and types. In directories, these come
     /// before others that have an outline as well.
     pub fn is_code(self) -> bool {
-        !self.is_markdown()
+        !self.is_markdown() && !self.is_data()
+    }
+
+    /// Whether such files hold keys and values. They have an outline, but
+    /// nothing that is looked for by name in a directory, or that a change can
+    /// be summed up by.
+    pub fn is_data(self) -> bool {
+        matches!(self, Self::Json | Self::Yaml | Self::Toml)
     }
 
     /// What the parts of a file are called.
     pub fn noun(self) -> &'static str {
         if self.is_markdown() {
             "section"
+        } else if self.is_data() {
+            "part"
         } else {
             "symbol"
         }
@@ -171,6 +208,7 @@ impl Language {
     pub fn is_included(self) -> bool {
         match self {
             Self::Markdown | Self::Mdx => cfg!(feature = "markdown"),
+            Self::Json | Self::Yaml | Self::Toml => true,
             _ => self.definition().is_some(),
         }
     }
