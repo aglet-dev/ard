@@ -8,7 +8,7 @@ publish = false
 
 # One feature per language of `ard outline` and `ard symbol`, and one for PDF.
 [features]
-default = ["pdf", "rust", "python", "typescript", "javascript", "go", "c", "cpp", "java", "csharp", "ruby", "kotlin", "swift"]
+default = ["pdf", "rust", "python", "typescript", "javascript", "go", "c", "cpp", "java", "csharp", "ruby", "kotlin", "swift", "markdown"]
 rust = ["dep:tree-sitter-rust"]
 python = ["dep:tree-sitter-python"]
 typescript = ["dep:tree-sitter-typescript"]
@@ -22,6 +22,7 @@ ruby = ["dep:tree-sitter-ruby"]
 kotlin = ["dep:tree-sitter-kotlin"]
 swift = ["dep:tree-sitter-swift"]
 pdf = ["dep:hayro-interpret"]
+markdown = ["dep:pulldown-cmark"]
 
 [dependencies]
 chardetng = "1"
@@ -29,6 +30,7 @@ clap = { version = "4", default-features = false, features = ["std", "derive", "
 encoding_rs = "0.8"
 hayro-interpret = { version = "0.10", optional = true }
 ignore = "0.4"
+pulldown-cmark = { version = "0.13", default-features = false, optional = true }
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

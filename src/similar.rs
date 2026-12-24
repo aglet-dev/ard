@@ -21,8 +21,9 @@ pub fn closest_names<'a>(
     candidates: impl IntoIterator<Item = &'a str>,
     count: usize,
 ) -> Vec<&'a str> {
-    /// Shorter ones are part of too many names.
-    const MIN_PART: usize = 3;
+    // Shorter ones are part of too many names. In Chinese and the like, two
+    // characters can be a word.
+    let is_word = |part: &str, chars| chars >= if part.is_ascii() { 3 } else { 2 };
     let last = |name: &'a str| name.rsplit("::").next().unwrap_or_default();
     let wanted = name.to_lowercase();
     let length = wanted.chars().count();
@@ -35,7 +36,7 @@ pub fn closest_names<'a>(
         let distance = (chars.abs_diff(length) <= limit)
             .then(|| edit_distance(&wanted, &short))
             .filter(|distance| *distance <= limit);
-        let is_part = |part: &str, whole: &str, chars| chars >= MIN_PART && whole.contains(part);
+        let is_part = |part: &str, whole: &str, chars| is_word(part, chars) && whole.contains(part);
         let rank = distance.or_else(|| {
             (is_part(&wanted, &short, length) || is_part(&short, &wanted, chars))
                 .then(|| 3 + chars.abs_diff(length))
