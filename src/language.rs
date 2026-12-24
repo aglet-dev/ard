@@ -23,10 +23,13 @@ pub enum Language {
     Ruby,
     Kotlin,
     Swift,
+    Json,
+    Yaml,
+    Toml,
 }
 
 impl Language {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 16] = [
         Self::Rust,
         Self::Python,
         Self::TypeScript,
@@ -40,6 +43,9 @@ impl Language {
         Self::Ruby,
         Self::Kotlin,
         Self::Swift,
+        Self::Json,
+        Self::Yaml,
+        Self::Toml,
     ];
 
     /// Judges by the extension alone. A `.h` file counts as C here; see
@@ -126,6 +132,9 @@ impl Language {
             Self::Ruby => "ruby",
             Self::Kotlin => "kotlin",
             Self::Swift => "swift",
+            Self::Json => "json",
+            Self::Yaml => "yaml",
+            Self::Toml => "toml",
         }
     }
 
@@ -167,6 +176,7 @@ impl Language {
             Self::Ruby => definition!("ruby", tree_sitter_ruby::LANGUAGE, "ruby"),
             Self::Kotlin => definition!("kotlin", tree_sitter_kotlin::LANGUAGE, "kotlin"),
             Self::Swift => definition!("swift", tree_sitter_swift::LANGUAGE, "swift"),
+            Self::Json | Self::Yaml | Self::Toml => None,
         }
     }
 

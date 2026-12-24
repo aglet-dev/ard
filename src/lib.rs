@@ -3,6 +3,7 @@
 pub mod blocks;
 pub mod budget;
 pub mod config;
+pub mod data;
 pub mod diff;
 pub mod document;
 pub mod encoding;
