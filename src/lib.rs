@@ -5,6 +5,7 @@ pub mod budget;
 pub mod config;
 pub mod content;
 pub mod diff;
+pub mod document;
 pub mod encoding;
 pub mod errors;
 pub mod history;

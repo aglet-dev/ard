@@ -206,6 +206,34 @@ fn an_old_version_reads_like_a_file_on_disk() {
 }
 
 #[test]
+fn an_old_notebook_is_shown_as_its_cells() {
+    let repo = Repo::git("old_notebook");
+    let notebook = r##"{
+ "cells": [
+  {"cell_type": "code", "metadata": {}, "execution_count": 1, "outputs": [],
+   "source": ["x = 1\\n", "y = 2"]}
+ ],
+ "metadata": {},
+ "nbformat": 4,
+ "nbformat_minor": 5
+}
+"##;
+    repo.write("a.ipynb", notebook);
+    repo.write("same.ipynb", notebook);
+    repo.commit(1, "one");
+    repo.write("a.ipynb", "{}\n");
+    let version = repo.ard(&["read", "HEAD:a.ipynb"]);
+    assert!(
+        version.contains("x = 1") && !version.contains("nbformat"),
+        "{version}"
+    );
+    assert_eq!(
+        version.replace("HEAD:a", "same"),
+        repo.ard(&["read", "same.ipynb"])
+    );
+}
+
+#[test]
 fn revisions_can_be_written_as_git_takes_them() {
     let repo = Repo::git("revision_forms");
     repo.write("a.txt", "1\n");

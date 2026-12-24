@@ -5,6 +5,8 @@ use std::io::{self, Cursor, Read, Seek};
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::{Decoder, DecoderResult, Encoding, UTF_8, UTF_16BE, UTF_16LE};
 
+use crate::document::PDF_MARK;
+
 /// A NUL byte within this many leading bytes marks a file as binary.
 const BINARY_CHECK_BYTES: usize = 4096;
 const CHUNK_BYTES: usize = 64 * 1024;
@@ -71,7 +73,9 @@ pub fn sniff_bytes(bytes: &[u8]) -> Option<TextEncoding> {
     // UTF-32LE starts with the mark of UTF-16LE, and is not supported.
     let is_utf32 = start.starts_with(b"\xFF\xFE\0\0");
     let may_hold_nul = bom == Some(UTF_16LE) || bom == Some(UTF_16BE);
-    if is_utf32 || (!may_hold_nul && start.contains(&0)) {
+    // Few PDF files have a NUL this early, but none is text.
+    let is_pdf = start.starts_with(PDF_MARK);
+    if is_utf32 || is_pdf || (!may_hold_nul && start.contains(&0)) {
         return None;
     }
     Some(TextEncoding {

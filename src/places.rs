@@ -329,6 +329,9 @@ fn args(places: &[Place], limits: &Overrides) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["ard".into(), "read".into()];
     args.extend(places.iter().map(Place::to_arg));
     push_limits(&mut args, limits);
+    if limits.raw {
+        args.push("--raw".into());
+    }
     if limits.no_line_numbers {
         args.push("-N".into());
     }
