@@ -218,12 +218,13 @@ fn open(given: &Path) -> Result<(Subject, Content), Error> {
         && let Some(version) = Version::parse(given.as_os_str())
     {
         let missing = on_disk.err();
-        let located = version::locate(&version, Repository::here()?, missing.as_ref())?;
+        let repository = Repository::here()?;
+        let located = version::locate(&version, &repository, missing.as_ref())?;
         if located.has_conflict {
             return Err(in_conflict(given));
         }
         let subject = Subject {
-            repository: located.repository,
+            repository,
             revision: Some(located.revision),
             path: located.path,
             jj: located.jj,

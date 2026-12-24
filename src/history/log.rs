@@ -455,7 +455,7 @@ impl Resolved {
             file,
         };
         let shown = version.to_path();
-        let located = version::locate(&version, Repository::here()?, None)?;
+        let located = version::locate(&version, &self.repository, None)?;
         let mut content = Content::memory(located.bytes);
         let source = syntax::parse_content(&shown, &mut content)?;
         // The name comes last, and is given with what is chosen.

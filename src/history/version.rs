@@ -78,7 +78,6 @@ fn colon_after_revision(bytes: &[u8]) -> Option<usize> {
 
 /// A version of a file, found in its repository.
 pub(crate) struct Located {
-    pub repository: Repository,
     /// As git takes it.
     pub revision: OsString,
     /// Set if jj had to say which revision this is.
@@ -95,14 +94,14 @@ pub(crate) struct Located {
 pub(crate) fn read(path: &Path, missing: &Error) -> Option<Result<Vec<u8>, Error>> {
     let version = Version::parse(path.as_os_str())?;
     let repository = Repository::here().ok()?;
-    let located = locate(&version, repository, Some(missing));
+    let located = locate(&version, &repository, Some(missing));
     Some(located.map(|located| located.bytes))
 }
 
 /// Finds a version. `missing` is the error for a name that is no version either.
 pub(crate) fn locate(
     version: &Version,
-    repository: Repository,
+    repository: &Repository,
     missing: Option<&Error>,
 ) -> Result<Located, Error> {
     let shown = version.shown();
@@ -110,7 +109,7 @@ pub(crate) fn locate(
         let missing = missing.map_or_else(String::new, |error| format!("{error}; "));
         failure(format!("{missing}'{shown}' is no revision of {what}"))
     };
-    let candidates = candidates(version, &repository)?;
+    let candidates = candidates(version, repository)?;
     let mut jj = None;
     if repository.has_git {
         if repository.has_jj && version.revision == "@" {
@@ -119,7 +118,7 @@ pub(crate) fn locate(
                 version.file.display()
             )));
         }
-        let found = look_up(&repository, &version.revision, &candidates)?;
+        let found = look_up(repository, &version.revision, &candidates)?;
         let is_known = version.revision.as_encoded_bytes().starts_with(b":")
             || version.revision.is_empty()
             || found.iter().any(|(_, object)| *object != Object::Missing)
@@ -148,7 +147,7 @@ pub(crate) fn locate(
         }));
     };
     let id = OsString::from(&commit.id);
-    let found = look_up(&repository, &id, &candidates)?;
+    let found = look_up(repository, &id, &candidates)?;
     pick(version, repository, id, Some(commit), found)
 }
 
@@ -253,7 +252,7 @@ fn next_object(output: &mut &[u8]) -> Option<Object> {
 /// Takes the one path that exists, or says why there is none.
 fn pick(
     version: &Version,
-    repository: Repository,
+    repository: &Repository,
     revision: OsString,
     jj: Option<JjCommit>,
     found: Vec<(PathBuf, Object)>,
@@ -266,12 +265,12 @@ fn pick(
         .into_iter()
         .filter(|(_, object)| *object != Object::Missing);
     let Some((path, object)) = existing.next() else {
-        return refuse(why_missing(&repository, &revision, &shown, &first));
+        return refuse(why_missing(repository, &revision, &shown, &first));
     };
     if let Some((other, _)) = existing.next() {
         let command = |path: &Path| {
             let version = Version {
-                file: from_here(&repository, path),
+                file: from_here(repository, path),
                 ..version.clone()
             };
             version.to_path().display().to_string()
@@ -283,10 +282,9 @@ fn pick(
             command(&other),
         )));
     }
-    let conflict = conflicted(&repository, &revision, &path);
+    let conflict = conflicted(repository, &revision, &path);
     match object {
         Object::File(bytes) => Ok(Located {
-            repository,
             revision,
             jj,
             path,
