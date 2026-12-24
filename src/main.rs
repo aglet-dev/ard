@@ -58,7 +58,7 @@ const PLANNED: [&str; 2] = ["batch", "mcp"];
           ard search PATTERN [PATH]  find where something is; 'foo|bar' finds either word\n  \
           ard search PATTERN -W      find it and print the functions it is in, whole\n  \
           ard outline [DIR]          see which files there are and what each defines\n  \
-          ard outline FILE           see what a source, .md, .json, .yml or .toml file holds\n  \
+          ard outline FILE           see what a file of code, Markdown or data holds\n  \
           ard symbol NAME...         get functions or types whole, wherever they are\n  \
           ard read FILE -s 40 -e 80  read other lines, or files that are not source code\n  \
           ard read a.rs:10-40,80-95 b.rs c.rs:200-   read several places at once\n  \
