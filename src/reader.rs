@@ -709,7 +709,7 @@ impl Reading {
 
 /// Prints how to read the rest of the first of the lines that were cut. The
 /// others are marked in place and only counted here.
-fn push_cut_lines(out: &mut String, cut: &[&Resume], path: &Path, limits: &Overrides) {
+pub(crate) fn push_cut_lines(out: &mut String, cut: &[&Resume], path: &Path, limits: &Overrides) {
     let Some((first, others)) = cut.split_first() else {
         return;
     };

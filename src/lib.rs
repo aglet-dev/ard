@@ -6,6 +6,7 @@ pub mod config;
 pub mod content;
 pub mod data;
 pub mod diff;
+pub mod digest;
 pub mod document;
 pub mod encoding;
 pub mod errors;
