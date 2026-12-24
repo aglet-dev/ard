@@ -27,6 +27,11 @@ const COMMANDS: [&str; 9] = [
 /// and unlikely as a file name.
 const INTERNAL: &str = "__shim";
 
+/// Keeps a PDF from taking all memory.
+#[cfg(feature = "pdf")]
+#[global_allocator]
+static ALLOCATOR: ard::document::guard::Allocator = ard::document::guard::Allocator;
+
 /// Runs before the Rust runtime changes what a shim has to pass on.
 #[cfg(unix)]
 #[used]
@@ -55,6 +60,7 @@ const PLANNED: [&str; 3] = ["batch", "pack", "mcp"];
           ard symbol FILE NAME       get one function or type whole, by its name\n  \
           ard read FILE -s 40 -e 80  read other lines, or files that are not source code\n  \
           ard read a.rs:10-40,80-95 b.rs c.rs:200-   read several places at once\n  \
+          ard read a.pdf:3-5         read pages of a PDF; Jupyter notebooks work, too\n  \
           ard diff                   see what changed in a git or jj repository\n\n\
         One command for several places is shorter than several commands. Use -W for a name\n\
         with few matches; if there may be many, search without it first.\n\n\
@@ -102,7 +108,13 @@ enum Command {
         Output that does not fit the budget ends with the command that continues it.\n\
         Files that are not UTF-8 or UTF-16 with a byte order mark are decoded with a\n\
         guessed encoding, which the first line names. Invalid bytes in UTF-8 text are\n\
-        replaced by U+FFFD and counted in the first line. Binary files are refused.")]
+        replaced by U+FFFD and counted in the first line. Binary files are refused.\n\n\
+        A Jupyter notebook is shown as its cells with their text output, without images.\n\
+        Its line numbers are those of the file, where each line is a JSON string, unless\n\
+        the first line says otherwise. --raw shows the file as it is.\n\n\
+        Of a PDF, the text is shown page by page, without line numbers. Pages take the\n\
+        place of lines: 'ard read a.pdf:3-5' reads pages 3 to 5. Pages that are only\n\
+        images, such as scans, have no text to show, which is said in their place.")]
     Read(ReadArgs),
 
     /// List the symbols of a source file or the headings of a Markdown file
@@ -269,6 +281,10 @@ struct ReadArgs {
     /// Print the code only, without line numbers
     #[arg(short = 'N', long = "no-line-number")]
     no_line_numbers: bool,
+
+    /// Show the JSON of a notebook as it is in the file
+    #[arg(long)]
+    raw: bool,
 }
 
 #[derive(clap::Args)]
@@ -497,6 +513,10 @@ fn main() -> std::process::ExitCode {
 }
 
 fn run(cli: &Cli, name: Option<&'static str>) -> Result<Output, Failure> {
+    #[cfg(feature = "pdf")]
+    if matches!(cli.command, Command::Read(_)) {
+        ard::document::guard::silence_panics();
+    }
     if let Command::Symbol {
         file,
         name: symbol,
@@ -572,6 +592,7 @@ impl Cli {
                 } => *no_line_numbers,
                 _ => false,
             },
+            raw: matches!(&self.command, Command::Read(args) if args.raw),
         }
     }
 

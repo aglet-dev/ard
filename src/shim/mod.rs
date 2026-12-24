@@ -82,7 +82,12 @@ struct Request {
 
 pub fn decide(call: &Call) -> Decision {
     let env = |name: &str| std::env::var_os(name);
-    let Ok(config) = Config::resolve(&Overrides::default(), OnInvalid::UseDefault, env) else {
+    let overrides = Overrides {
+        // The commands print what is in the file.
+        raw: true,
+        ..Overrides::default()
+    };
+    let Ok(config) = Config::resolve(&overrides, OnInvalid::UseDefault, env) else {
         return Decision::HandOver;
     };
     if config.passthrough || !stdout_id::is_entry_stdout() {
