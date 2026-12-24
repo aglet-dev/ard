@@ -227,6 +227,11 @@ pub fn lookup(request: &Request, config: &Config) -> Result<Answers, Error> {
             "--line selects among the symbols of one name in one file; name the file as well",
         ));
     }
+    let is_empty = |name: &&String| name.trim_matches([' ', ':', '.']).is_empty();
+    if let Some(name) = request.names.iter().find(is_empty) {
+        let message = format!("'{name}' is no name of a symbol");
+        return Err(Error::new(ErrorCode::Usage, message));
+    }
     let picks = match request.file() {
         Some(path) => {
             let source = syntax::parse(path)?;
@@ -664,14 +669,6 @@ impl Missing {
 }
 
 impl Answers {
-    /// The only name, if it is not the name of one symbol.
-    pub fn single_missing(&self) -> Option<&Missing> {
-        match &self.answers[..] {
-            [(_, Answer::Missing(missing))] => Some(missing),
-            _ => None,
-        }
-    }
-
     /// Names that are not the name of one symbol.
     pub fn missing(&self) -> impl Iterator<Item = &Missing> {
         self.answers.iter().filter_map(|(_, answer)| match answer {

@@ -343,6 +343,11 @@ fn a_path_is_told_from_a_name() {
         assert_eq!(code, 2, "{args:?}");
         assert!(error.starts_with("error: cannot read 'missing"), "{error}");
     }
+    for args in [&["symbol", ""][..], &["symbol", "src", "::"]] {
+        let (code, _, error) = run(&dir, args);
+        assert_eq!(code, 2, "{args:?}");
+        assert!(error.contains("is no name of a symbol"), "{error}");
+    }
     // A line is only a line of one file.
     for args in [
         &["symbol", "open", "--line", "4"][..],
