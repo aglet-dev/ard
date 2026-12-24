@@ -1,6 +1,8 @@
 //! End-to-end tests of output read from a pipe and of `ard read --log`.
 
 mod common;
+#[path = "common/shell.rs"]
+mod shell;
 
 use std::fs;
 use std::io::Write;
@@ -9,6 +11,7 @@ use std::process::{Command, Output, Stdio};
 
 use common::{ard, directory, json_error, text};
 use serde_json::Value;
+use shell::bash;
 
 /// Runs `ard` with `args` and `input` on a pipe.
 fn pipe(input: &[u8], args: &[&str]) -> Output {
@@ -341,8 +344,9 @@ fn what_cannot_be_done_with_a_pipe_is_said() {
     }
 }
 
-fn shell(script: &str) -> Command {
-    let mut command = Command::new("bash");
+fn run_in_bash(script: &str) -> Command {
+    // On Windows, a plain `bash` would be the one of WSL.
+    let mut command = Command::new(bash().program);
     common::isolate(&mut command);
     let program = Path::new(env!("CARGO_BIN_EXE_ard"));
     command.args(["-c", script]).env("ARD", program);
@@ -353,7 +357,7 @@ fn shell(script: &str) -> Command {
 fn the_documented_shell_lines_give_the_exit_code_of_the_command() {
     let dir = directory("log_exit_code");
     let run = |script: &str| {
-        let output = shell(script).current_dir(&dir).output().unwrap();
+        let output = run_in_bash(script).current_dir(&dir).output().unwrap();
         (output.status.code(), text(&output.stdout).to_owned())
     };
     let (code, out) = run("(echo broken; exit 3) 2>&1 | \"$ARD\"");
@@ -373,7 +377,7 @@ fn the_command_is_never_stopped_by_ard() {
     let dir = directory("log_not_stopped");
     for write in ["yes | head -n 200000", "head -c 300000 /dev/zero"] {
         let script = format!("({write}; echo done > finished) | \"$ARD\" 2>/dev/null | head -n 1");
-        let output = shell(&script).current_dir(&dir).output().unwrap();
+        let output = run_in_bash(&script).current_dir(&dir).output().unwrap();
         assert!(output.status.success());
         assert_eq!(
             fs::read_to_string(dir.join("finished")).unwrap(),
