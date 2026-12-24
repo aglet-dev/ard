@@ -205,6 +205,7 @@ pub(crate) enum Structure {
     /// Only a part of this is listed as symbols. The rest is found by name.
     Data(Parts),
     /// Markdown needs no more than its symbols.
+    #[cfg_attr(not(feature = "markdown"), expect(dead_code))]
     None,
 }
 
