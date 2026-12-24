@@ -84,6 +84,23 @@ fn from_git_bash(path: &OsStr) -> PathBuf {
     path.into()
 }
 
+/// Git Bash takes `origin/main:.github/x.yml` for a list of paths, and turns it
+/// into `origin\main;.github\x.yml`. This undoes that, unless there is a file of
+/// that name.
+pub fn undo_git_bash(arg: &OsStr) -> OsString {
+    let list = arg.to_str().filter(|arg| {
+        cfg!(windows)
+            && std::env::var_os("MSYSTEM").is_some()
+            && arg.contains(';')
+            && !arg.contains(':')
+            && Path::new(arg).symlink_metadata().is_err()
+    });
+    match list {
+        Some(list) => list.replace(';', ":").replace('\\', "/").into(),
+        None => arg.to_owned(),
+    }
+}
+
 /// `None` if this is something else, which may be part of a file name.
 fn parse_spans(text: &str) -> Option<Vec<Span>> {
     let number = |text: &str| {

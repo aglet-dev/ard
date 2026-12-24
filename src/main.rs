@@ -307,7 +307,7 @@ impl At {
     fn file(&self, file: &Path) -> Result<PathBuf, Error> {
         match &self.revision {
             Some(revision) => version::at(revision, file),
-            None => Ok(file.to_owned()),
+            None => Ok(places::undo_git_bash(file.as_os_str()).into()),
         }
     }
 }
@@ -481,7 +481,11 @@ impl ReadArgs {
                 "standard input cannot be read; use './-' for a file called '-'",
             ));
         }
-        let mut places: Vec<Place> = self.files.iter().map(|arg| Place::parse(arg)).collect();
+        let mut places: Vec<Place> = self
+            .files
+            .iter()
+            .map(|arg| Place::parse(&places::undo_git_bash(arg)))
+            .collect();
         if self.at.revision.is_some() {
             for place in &mut places {
                 place.path = self.at.file(&place.path)?;
@@ -718,7 +722,7 @@ fn print_history(cli: &Cli, args: &LogArgs) -> Result<Vec<u8>, Failure> {
 
 fn print_blame(cli: &Cli, args: &BlameArgs) -> Result<Vec<u8>, Failure> {
     let limits = cli.limits();
-    let mut place = Place::parse(&args.file);
+    let mut place = Place::parse(&places::undo_git_bash(&args.file));
     place.path = args
         .at
         .file(&place.path)

@@ -226,8 +226,11 @@ impl FileChange {
     fn from_patch(rest: &[u8]) -> Option<Self> {
         let mut lines = rest.split(|byte| *byte == b'\n');
         lines.find(|line| line.starts_with(b"diff --git "))?;
-        let old = side(lines.next()?.strip_prefix(b"--- ")?, b"a/");
-        let new = side(lines.next()?.strip_prefix(b"+++ ")?, b"b/");
+        // Newer versions of git have more lines before these.
+        let mut lines = lines.take_while(|line| !line.starts_with(b"@@"));
+        let mut name = |label: &[u8]| lines.find_map(|line| line.strip_prefix(label));
+        let old = side(name(b"--- ")?, b"a/");
+        let new = side(name(b"+++ ")?, b"b/");
         let status = match (&old, &new) {
             (None, _) => b'A',
             (_, None) => b'D',
@@ -278,7 +281,8 @@ mod tests {
     #[test]
     fn names_are_taken_from_the_patch_of_a_function() {
         let change = |old: &str, new: &str| {
-            let patch = format!("\ndiff --git x\n--- {old}\n+++ {new}\n@@ -1 +1 @@\n-a\n+b\n");
+            let patch =
+                format!("\ndiff --git x\nindex 1..2\n--- {old}\n+++ {new}\n@@ -1 +1 @@\n-a\n+b\n");
             let change = FileChange::from_patch(patch.as_bytes()).unwrap();
             let shown = |path: &PathBuf| path.to_str().unwrap().to_owned();
             (change.status, shown(&change.old_path), shown(&change.path))

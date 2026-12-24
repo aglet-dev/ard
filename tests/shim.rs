@@ -1146,6 +1146,7 @@ fn old_versions_of_files_can_be_named_in_every_shell() {
         "origin/topic:a",
         "origin/topic:./a",
         "origin/topic:.github/x.yml",
+        "origin/topic:.github/x.yml:1",
     ] {
         let script = format!("ard read '{version}'");
         let result = sandbox.run(Some(Entry::Exec), Capture::Merged, &script);
@@ -1155,6 +1156,9 @@ fn old_versions_of_files_can_be_named_in_every_shell() {
             continue;
         }
         assert_eq!(result.code, Some(0), "{version}: {result:?}");
+        assert!(result.stdout.starts_with(version), "{result:?}");
+        let script = format!("ard blame '{version}'");
+        let result = sandbox.run(Some(Entry::Exec), Capture::Merged, &script);
         assert!(result.stdout.starts_with(version), "{result:?}");
     }
 }
