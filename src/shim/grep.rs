@@ -464,6 +464,7 @@ mod tests {
             max_line_len: max_line_len.try_into().ok(),
             max_matches: None,
             no_line_numbers: false,
+            raw: false,
         };
         Config::resolve(&overrides, OnInvalid::Reject, |_| None).unwrap()
     }

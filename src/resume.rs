@@ -14,6 +14,8 @@ pub enum Resume {
     Line { start: usize, end: Option<usize> },
     /// Inside one line.
     Column { line: usize, col: usize },
+    /// A line that was cut and has to be read again as a whole.
+    Whole { line: usize, width: usize },
     /// In an outline, after this many symbols.
     Symbols { skip: usize },
     /// At a signature that was cut. `width` is set if its lines are longer than
@@ -26,7 +28,10 @@ impl Resume {
     /// repeated; those from the environment still apply by themselves.
     pub fn args(&self, path: &Path, limits: &Overrides) -> Vec<OsString> {
         let mut args = match self {
-            Self::Line { .. } | Self::Column { .. } | Self::Signature { .. } => read_args(path),
+            Self::Line { .. }
+            | Self::Column { .. }
+            | Self::Whole { .. }
+            | Self::Signature { .. } => read_args(path),
             Self::Symbols { .. } => outline_args(path),
         };
         let mut option = |name: &str, value: usize| {
@@ -55,6 +60,12 @@ impl Resume {
                 option("-s", line);
                 option("--col", col);
             }
+            Self::Whole { line, width } => {
+                is_read = true;
+                option("-s", line);
+                option("-e", line);
+                max_line_len = NonZeroUsize::new(width);
+            }
             Self::Symbols { skip } => {
                 option("--skip", skip);
                 max_line_len = limits.max_line_len;
@@ -65,6 +76,9 @@ impl Resume {
         }
         if let Some(max_line_len) = max_line_len {
             option("--max-line-len", max_line_len.get());
+        }
+        if is_read && limits.raw {
+            args.push("--raw".into());
         }
         if is_read && limits.no_line_numbers {
             args.push("-N".into());
@@ -218,6 +232,7 @@ mod tests {
             max_line_len: 80.try_into().ok(),
             max_matches: None,
             no_line_numbers: false,
+            raw: false,
         };
         assert_eq!(
             line("a", lines(None), &limits),

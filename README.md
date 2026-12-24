@@ -94,6 +94,7 @@ file called `search` is read with `ard ./search`.
 | `-n LIMIT` | Number of lines, instead of `-e` |
 | `--col N` | Only line `START`, from column `N` on, without the line limit |
 | `-N` | Only the code, without line numbers |
+| `--raw` | The JSON of a [notebook](#notebooks-and-pdf-files), as it is in the file |
 | `--json` | One JSON object, with the next command as an argument array |
 
 - Output stops at a line boundary when the budget is spent. `next:` is the
@@ -106,7 +107,8 @@ file called `search` is read with `ard ./search`.
 - Invalid bytes in text that is otherwise UTF-8 are shown as U+FFFD, and the
   first line gives their number. In JSON it is `replacements`.
 - A file with a NUL byte in its first 4 KB is refused as binary.
-- Files are streamed, so memory use does not depend on their size.
+- Files are streamed, so memory use does not depend on their size. Notebooks and PDF
+  files are the exception.
 
 ### Without line numbers
 
@@ -167,6 +169,72 @@ src/lib.rs:1-3 of 21
 - With `-N`, the first line gives the first range, and a line such as
   `-- lines 80-95` starts each one after it.
 - PowerShell splits arguments at commas, so `'a.rs:10-40,80-95'` needs quotes there.
+
+### Notebooks and PDF files
+
+A Jupyter notebook is shown as its cells and their text output, not as JSON. Images
+and other data are named with their size, and left out:
+
+```console
+$ ard read "04.01-Simple-Line-Plots.ipynb" -s 64 -e 104
+04.01-Simple-Line-Plots.ipynb:64-104 of 629 | notebook, 37 cells; numbers are lines of the file; --raw shows its JSON
+-- cell 5: code [2], continued
+64	ax = plt.axes()
+-- cell 6: markdown
+71	In Matplotlib, the *figure* (an instance of the class `plt.Figure`) can be thought ...
+...
+-- cell 7: code [3]
+100	fig = plt.figure()
+101	ax = plt.axes()
+102	
+103	x = np.linspace(0, 10, 1000)
+104	ax.plot(x, np.sin(x));
+-- output: image/png, 16 KB, not shown (line 90 of the file)
+```
+
+- The numbers are lines of the file, the same as those of `ard search`. There, each
+  line of a cell is a JSON string, so to edit one by its number, look at it with
+  `--raw` first.
+- Some programs write a notebook without line breaks. Then the numbers count the
+  lines that are shown, and the first line says so.
+- Of an output of more than 50 lines, the first 30 and the last 10 are shown, with
+  the command for the rest. A progress bar is shown as it ended.
+- `--raw` shows the JSON as it is in the file. `--col` always reads that.
+
+Of a PDF, the text is shown page by page. Pages take the place of lines, so
+`ard read a.pdf:3-5` reads pages 3 to 5:
+
+```console
+$ ard read multicolumn.pdf --max-chars 200
+multicolumn.pdf:1 of 3 pages | text of a PDF | truncated
+-- page 1
+Two-Column Document with Lorem Ipsum
+Your Name
+
+January 3, 2024
+
+Abstract
+This is a sample document with two columns filled
+with Lorem Ipsum text.
+... [truncated 3335 chars]
+next: ard read multicolumn.pdf -s 1 --col 148 --max-chars 200
+after that: ard read multicolumn.pdf -s 2 --max-chars 200
+```
+
+- Columns are read one after the other, and tables row by row, with two spaces
+  between the cells. This is judged by position and can be wrong, above all for
+  tables with several lines in a cell, formulas and vertical text.
+- Pages without text, such as those of a scan, are named with the reason. There is
+  no text recognition for images.
+- Characters whose meaning the PDF does not say are shown as U+FFFD and counted in
+  the first line.
+- A file that needs a password is refused. So is one that would take more than 10
+  seconds, 1 GB of memory, or has more than 256 MB.
+- In JSON, `format` is `notebook` or `pdf`. Lines with `"heading": true` say something
+  about the ones after them. Each page of a PDF is one line, whose text has line breaks.
+
+`ard search` looks at a notebook as JSON, and leaves PDF files out. The shims for
+`cat` and the others show the JSON of a notebook, too.
 
 ## Outlines and symbols
 
