@@ -23,13 +23,17 @@ pub enum Language {
     Ruby,
     Kotlin,
     Swift,
+    Shell,
+    Json,
+    Yaml,
+    Toml,
     Markdown,
     /// Markdown with components, `.mdx`.
     Mdx,
 }
 
 impl Language {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 19] = [
         Self::Rust,
         Self::Python,
         Self::TypeScript,
@@ -43,6 +47,10 @@ impl Language {
         Self::Ruby,
         Self::Kotlin,
         Self::Swift,
+        Self::Shell,
+        Self::Json,
+        Self::Yaml,
+        Self::Toml,
         Self::Markdown,
         Self::Mdx,
     ];
@@ -50,6 +58,18 @@ impl Language {
     /// Judges by the extension alone. A `.h` file counts as C here; see
     /// `refine`.
     pub fn of(path: &Path) -> Option<Self> {
+        // Lock files with names of their own, and files without an extension.
+        match path.file_name()?.to_str()? {
+            "Cargo.lock" | "poetry.lock" | "uv.lock" | "pdm.lock" | "Pipfile" => {
+                return Some(Self::Toml);
+            }
+            "composer.lock" | "Pipfile.lock" | "deno.lock" | "flake.lock" => {
+                return Some(Self::Json);
+            }
+            ".bashrc" | ".bash_profile" | ".bash_aliases" | ".profile" | ".zshrc" | ".zshenv"
+            | ".zprofile" => return Some(Self::Shell),
+            _ => {}
+        }
         let extension = path.extension()?.to_str()?.to_ascii_lowercase();
         Some(match extension.as_str() {
             "rs" => Self::Rust,
@@ -66,6 +86,12 @@ impl Language {
             "rb" | "rake" | "gemspec" | "ru" => Self::Ruby,
             "kt" | "kts" => Self::Kotlin,
             "swift" => Self::Swift,
+            "sh" | "bash" | "zsh" | "ksh" => Self::Shell,
+            "json" | "jsonc" | "json5" | "jsonl" | "ndjson" | "geojson" | "webmanifest" => {
+                Self::Json
+            }
+            "yaml" | "yml" => Self::Yaml,
+            "toml" => Self::Toml,
             // `.mdc` holds the rules of Cursor.
             "md" | "markdown" | "mdown" | "mkd" | "mdc" => Self::Markdown,
             "mdx" => Self::Mdx,
@@ -73,12 +99,44 @@ impl Language {
         })
     }
 
+    /// The language of a script that starts with this line, such as
+    /// `#!/usr/bin/env bash`.
+    pub fn of_script(line: &str) -> Option<Self> {
+        let mut words = line.strip_prefix("#!")?.split_whitespace();
+        let name = |word: &str| word.rsplit('/').next().unwrap_or_default().to_owned();
+        let mut program = name(words.next()?);
+        if program == "env" {
+            program = name(words.find(|word| !word.starts_with('-'))?);
+        }
+        let program = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+        Some(match program {
+            "sh" | "bash" | "dash" | "ksh" | "zsh" => Self::Shell,
+            "python" => Self::Python,
+            "ruby" => Self::Ruby,
+            "node" => Self::JavaScript,
+            _ => return None,
+        })
+    }
+
     /// Like `of`, for this build and with an error to show.
     pub fn supported(path: &Path) -> Result<Self, Error> {
-        let language = Self::of(path);
-        if let Some(language) = language.filter(|language| language.is_included()) {
-            return Ok(language);
-        }
+        Self::of(path)
+            .filter(|language| language.is_included())
+            .ok_or_else(|| Self::not_supported(path))
+    }
+
+    /// Like `supported`, for what needs functions, types or sections.
+    pub fn with_symbols(path: &Path) -> Result<Self, Error> {
+        Self::supported(path).and_then(|language| {
+            let is_fine = !language.is_data();
+            is_fine
+                .then_some(language)
+                .ok_or_else(|| Self::not_supported(path))
+        })
+    }
+
+    fn not_supported(path: &Path) -> Error {
+        let language = Self::of(path).filter(|language| !language.is_data());
         let what = match (language, path.extension()) {
             (Some(language), _) => format!("this build does not support {}", language.name()),
             (None, Some(extension)) => {
@@ -88,7 +146,7 @@ impl Language {
         };
         let instead = command_line(&read_args(path));
         let instead = instead.map_or(String::new(), |command| format!("; use '{command}'"));
-        Err(Error::new(ErrorCode::UnsupportedLanguage, what + &instead))
+        Error::new(ErrorCode::UnsupportedLanguage, what + &instead)
     }
 
     /// Tells C++ headers called `.h` from C by the declarations C lacks.
@@ -134,6 +192,10 @@ impl Language {
             Self::Ruby => "ruby",
             Self::Kotlin => "kotlin",
             Self::Swift => "swift",
+            Self::Shell => "shell",
+            Self::Json => "json",
+            Self::Yaml => "yaml",
+            Self::Toml => "toml",
             Self::Markdown => "markdown",
             Self::Mdx => "mdx",
         }
@@ -146,13 +208,22 @@ impl Language {
     /// Whether such files define functions and types. In directories, these come
     /// before others that have an outline as well.
     pub fn is_code(self) -> bool {
-        !self.is_markdown()
+        !self.is_markdown() && !self.is_data()
+    }
+
+    /// Whether such files hold keys and values. They have an outline, but
+    /// nothing that is looked for by name in a directory, or that a change can
+    /// be summed up by.
+    pub fn is_data(self) -> bool {
+        matches!(self, Self::Json | Self::Yaml | Self::Toml)
     }
 
     /// What the parts of a file are called.
     pub fn noun(self) -> &'static str {
         if self.is_markdown() {
             "section"
+        } else if self.is_data() {
+            "part"
         } else {
             "symbol"
         }
@@ -162,6 +233,7 @@ impl Language {
     pub fn is_included(self) -> bool {
         match self {
             Self::Markdown | Self::Mdx => cfg!(feature = "markdown"),
+            Self::Json | Self::Yaml | Self::Toml => true,
             _ => self.definition().is_some(),
         }
     }
@@ -205,6 +277,8 @@ impl Language {
             Self::Ruby => definition!("ruby", tree_sitter_ruby::LANGUAGE, "ruby"),
             Self::Kotlin => definition!("kotlin", tree_sitter_kotlin::LANGUAGE, "kotlin"),
             Self::Swift => definition!("swift", tree_sitter_swift::LANGUAGE, "swift"),
+            Self::Shell => definition!("shell", tree_sitter_bash::LANGUAGE, "shell"),
+            Self::Json | Self::Yaml | Self::Toml => None,
             Self::Markdown | Self::Mdx => None,
         }
     }
@@ -214,7 +288,7 @@ impl Language {
     pub fn plain_comments_document(self) -> bool {
         matches!(
             self,
-            Self::Python | Self::Go | Self::C | Self::Cpp | Self::Ruby
+            Self::Python | Self::Go | Self::C | Self::Cpp | Self::Ruby | Self::Shell
         )
     }
 }

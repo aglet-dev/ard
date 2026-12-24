@@ -281,5 +281,5 @@ pub fn is_part(symbol: &Symbol) -> bool {
 
 /// Whether the symbols of a file at this path can be told.
 pub fn is_source(path: &Path) -> bool {
-    Language::supported(path).is_ok()
+    Language::with_symbols(path).is_ok()
 }

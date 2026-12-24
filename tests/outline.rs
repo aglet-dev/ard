@@ -56,7 +56,7 @@ fn listed(json: &Value) -> Vec<String> {
 #[test]
 fn every_language_agrees_with_its_annotated_sample() {
     let samples = samples();
-    assert_eq!(samples.len(), 14);
+    assert_eq!(samples.len(), 15);
     for (path, expected) in samples {
         let file = path.to_str().unwrap();
         let json = run(Path::new("."), &["outline", file, "--max-chars", "1000000"]);

@@ -59,7 +59,7 @@ const PLANNED: [&str; 2] = ["batch", "mcp"];
           ard search PATTERN -W      find it and print the functions it is in, whole\n  \
           ard search PATTERN -l      list the files it is in; -c counts, -g '*.rs' narrows\n  \
           ard outline [DIR]          see which files there are and what each defines\n  \
-          ard outline FILE           see what a source file or a .md file holds, by line\n  \
+          ard outline FILE           see what a file of code, Markdown or data holds\n  \
           ard symbol NAME...         get functions or types whole, wherever they are\n  \
           ard read FILE -s 40 -e 80  read other lines, or files that are not source code\n  \
           ard read a.rs:10-40,80-95 b.rs c.rs:200-   read several places at once\n  \
@@ -122,7 +122,8 @@ enum Command {
         images, such as scans, have no text to show, which is said in their place.")]
     Read(ReadArgs),
 
-    /// List the symbols of source files, the headings of Markdown, or the files of directories
+    /// List the symbols of source files, the parts of Markdown, JSON, YAML and TOML, or the
+    /// files of directories
     #[command(after_help = "\
         A directory gives one line per file: its name, how many lines it has, and what it\n\
         defines, as in 'reader.rs 120 | Reader{open, close}, parse, +3'. Members of a type\n\
@@ -135,15 +136,17 @@ enum Command {
         Files that .gitignore or .ignore exclude and hidden files are left out.\n\n\
         A file gives one line per symbol: first and last line, kind, qualified name and\n\
         signature. Fields and local variables are not listed. Languages: Rust, Python,\n\
-        TypeScript, TSX, JavaScript, JSX, Go, C, C++, Java, C#, Ruby, Kotlin and Swift,\n\
-        told by the file extension.\n\n\
+        TypeScript, TSX, JavaScript, JSX, Go, C, C++, Java, C#, Ruby, Kotlin, Swift\n\
+        and Shell, told by the file extension, or else by the '#!' in the first line.\n\n\
         Of a Markdown file, each line gives the first and last line of a section and its\n\
         heading. A section includes those below it.\n\n\
+        Of a JSON, YAML or TOML file, each line gives a key and the names of those below it,\n\
+        as in '4-7 scripts | 2 keys: build, test'. Values are left out. The items of a list\n\
+        are numbered from 0 and shown with their name, title or id. Large files are\n\
+        summed up; 'ard symbol FILE KEY' finds what is not listed as well.\n\n\
         Under a function of 100 lines or more, lines marked 'block' show its larger\n\
         parts, such as calls with a closure, conditions and loops. Read just the one you\n\
         need with 'ard read FILE -s START -e END', or by its name with 'ard symbol'.\n\n\
-        Of a Markdown file, each line gives the first and last line of a section and its\n\
-        heading. A section includes those below it.\n\n\
         'next:' lists the remaining symbols. If only a signature was cut, the outline is\n\
         complete: 'full signature:' is there in case you need the rest of it.\n\n\
         'partial: could not parse line 7' means that this line was not understood, and\n\
@@ -178,6 +181,9 @@ enum Command {
         In a Markdown file, NAME is a heading, or how it starts: '2.3' for '2.3 Names'.\n\
         'Setup::Linux' is the one below 'Setup'. In a directory, it has to be the whole\n\
         heading, and symbols in code come first.\n\n\
+        In a JSON, YAML or TOML file, NAME is a key or a path such as 'jobs.test.steps[2]',\n\
+        or its end. An item also goes by its name, title or id, as in\n\
+        'ard symbol Cargo.lock serde.version'. Directories are not searched for keys.\n\n\
         'see also:' tells which other files declare the symbol or add to it, such as a\n\
         header in C or an extension in Swift."
     )]

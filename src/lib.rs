@@ -3,6 +3,7 @@
 pub mod blocks;
 pub mod budget;
 pub mod config;
+pub mod data;
 pub mod diff;
 pub mod document;
 pub mod encoding;
@@ -21,6 +22,7 @@ pub mod query;
 pub mod reader;
 pub mod resume;
 pub mod search;
+mod shell;
 pub mod shim;
 pub mod similar;
 pub mod swift;

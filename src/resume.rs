@@ -108,6 +108,11 @@ pub fn outline_args(path: &Path) -> Vec<OsString> {
     vec!["ard".into(), "outline".into(), operand(path)]
 }
 
+/// A part of JSON and the like by its whole path.
+pub fn part_args(path: &Path, name: &str) -> Vec<OsString> {
+    vec!["ard".into(), "symbol".into(), operand(path), name.into()]
+}
+
 /// Selects one of several symbols with the same name.
 pub fn symbol_args(path: &Path, name: &str, line: usize) -> Vec<OsString> {
     let line = line.to_string();

@@ -5,6 +5,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::blocks::LONG;
+use crate::language::Language;
 use crate::syntax::{self, Kind, Symbol};
 
 /// Lines that are shown for one or more matches.
@@ -55,6 +56,7 @@ impl Source {
     /// `matches` are line numbers in ascending order. Returns `None` for a file
     /// whose symbols cannot be told.
     pub fn new(path: &Path, matches: &[usize], context: usize) -> Option<Self> {
+        Language::with_symbols(path).ok()?;
         let outline = syntax::parse(path).ok()?;
         let parts = matches
             .iter()

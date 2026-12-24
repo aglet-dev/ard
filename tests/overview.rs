@@ -459,7 +459,8 @@ fn several_paths_share_one_budget() {
     assert_eq!(shown, whole);
 
     // One that fails does not keep the others from being shown.
-    let output = ard(&["outline", "missing.rs", "src/net", "Cargo.toml"])
+    fs::write(dir.join("notes.txt"), "Nothing to outline.\n").unwrap();
+    let output = ard(&["outline", "missing.rs", "src/net", "notes.txt"])
         .current_dir(&dir)
         .output()
         .unwrap();
