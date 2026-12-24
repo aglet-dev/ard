@@ -21,7 +21,7 @@ const MODE_SYMLINK: u32 = 0o120_000;
 pub const MODE_SUBMODULE: u32 = 0o160_000;
 
 /// Settings of the user that would change what is parsed here.
-const SETTINGS: [&str; 8] = [
+pub const SETTINGS: [&str; 8] = [
     // Without it, `git diff` writes to the index.
     "diff.autoRefreshIndex=false",
     "core.quotePath=false",

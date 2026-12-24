@@ -3,8 +3,8 @@
 Agent Read: a command-line tool that lets AI agents read code within a fixed
 character budget.
 
-**Status: early release.** `ard read`, `outline`, `symbol`, `search`, `diff` and
-the shims work. `batch` and `mcp` are planned: they report that they are not
+**Status: early release.** `ard read`, `outline`, `symbol`, `search`, `diff`, `log`,
+`blame` and the shims work. `batch` and `mcp` are planned: they report that they are not
 implemented and exit with code 2.
 
 ## Installing
@@ -671,6 +671,81 @@ number in the old file, all others are those in the new one. `@@` starts a new p
   `partial` means that a version has syntax errors, and that symbols may be missing.
 - The output is no patch. To save or apply a change, use `git diff` itself. That is
   also why there is no shim for `git`.
+
+## History
+
+A file as it was in a commit is written as in git, `REVISION:FILE`. `read`, `outline`,
+`symbol` and `blame` take it wherever they take a file, and print it the same way:
+
+```console
+$ ard symbol v0.2.0:src/budget.rs head_chars
+v0.2.0:src/budget.rs:93-98 | method Budget::head_chars
+93	    /// How much of a line `admit_head` needs to see. A reader keeps this many
+94	    /// characters and only counts the others, so a huge line takes no memory.
+95	    pub fn head_chars(&self) -> usize {
+96	        self.max_line_len
+97	            .min(self.max_chars.saturating_add(MARKER_ROOM))
+98	    }
+```
+
+`ard log` lists the commits of a repository, of a file or directory, or of one function
+or type:
+
+```console
+$ ard log v0.5.0 src/symbol.rs without_secondary
+src/symbol.rs | in v0.5.0 | function without_secondary | 2 commits
+e068a77 2026-12-22 Support Kotlin and Swift in outline and symbol
+b9290f1 2026-12-22 Add the outline and symbol commands | added
+```
+
+`ard blame` tells which commit last changed each line. Lines in a row from the same
+commit take one line, and a commit is told only once:
+
+```console
+$ ard blame v0.5.0:src/budget.rs admit
+v0.5.0:src/budget.rs:100-112 of 323 | method Budget::admit
+100-103	e45b808 2026-12-22 Add budget, config, JSON envelope and exit codes
+104-109	f1bcc8f 2026-12-22 Keep a long first line within the budget
+110	e45b808
+111-112	e9f5b94 2026-12-22 Add the read command
+```
+
+| Command | Shows |
+| :-- | :-- |
+| `ard read HEAD~3:src/a.rs:10-40` | Lines of a file as it was three commits ago |
+| `ard outline v1.0:src/a.rs` | What a file defined in a release |
+| `ard read :src/a.rs` | What is staged |
+| `ard log` | The last 20 commits; `-n 50` and `--skip 20` for others |
+| `ard log A..B FILE` | Of a range, those that changed a file, or something in a directory |
+| `ard log FILE NAME` | Those that changed the lines of a function or type |
+| `ard log --full -n 1 A` | Author and whole message of one commit |
+| `ard blame FILE:10-40`, `FILE NAME` | The commits of some lines, or of a function or type |
+
+- **In jj, use `-r`**: `ard read -r @- FILE` and `ard log -r 'main..@'`. Output then
+  names changes instead of commits, and `@` for the working copy. In a repository of
+  both, `-r` asks jj and everything else asks git, as for `ard diff`.
+- **A file is followed through renames.** `renamed from` marks where its name changed:
+  use the new name for that commit and those above it, and the old one below.
+- In `REVISION:FILE`, the file can be given from the current directory or, as in git,
+  from the root. If both exist, `ard` asks for `HEAD:./a.rs` or `HEAD:../a.rs`. A file
+  on disk that has such a name itself wins. On Windows, a single letter before the
+  colon is a drive.
+- A file that did not exist is an error. `ard log FILE` also works for a deleted file,
+  and shows in which commit it went.
+- `added`, `deleted` and `renamed from` are about the file, also in the log of a
+  function. Its lines are followed as `git log -L` does it, from where the function is
+  in the last commit looked at. So changes that are not committed do not matter there,
+  and `ard blame` marks them with `not committed yet`.
+- Names of authors are only in `--full` and JSON. Their addresses are left out
+  everywhere, also at the end of lines such as `Signed-off-by:`.
+- In a shallow clone, the last commit that it has seems to have added everything. The
+  output says so.
+- **Nothing in the repository is changed**, and settings such as `blame.ignoreRevsFile`,
+  `diff.external` or `log.showSignature` have no effect. What `ard diff` says about jj
+  holds here as well.
+- Files with a conflict that jj has recorded are printed with its markers, and cannot
+  be blamed. Files in a submodule have a history of their own: run `ard` in there. In a
+  partial clone, git fetches what is missing.
 
 ## Shims
 

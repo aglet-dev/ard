@@ -3,12 +3,14 @@
 pub mod blocks;
 pub mod budget;
 pub mod config;
+pub mod content;
 pub mod data;
 pub mod diff;
 pub mod document;
 pub mod encoding;
 pub mod errors;
 pub mod files;
+pub mod history;
 pub mod language;
 pub mod lookup;
 #[cfg(feature = "markdown")]

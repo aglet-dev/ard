@@ -4,12 +4,12 @@
 //! overview first: every file with the functions touched in it. From there, one
 //! file or one function is the next command.
 
-mod git;
-mod jj;
+pub(crate) mod git;
+pub(crate) mod jj;
 mod lines;
-mod patch;
+pub(crate) mod patch;
 mod touched;
-mod vcs;
+pub(crate) mod vcs;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;

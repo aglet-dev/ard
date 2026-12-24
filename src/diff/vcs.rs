@@ -1,7 +1,7 @@
 //! The repository: which tool to ask, what to compare, and paths in it.
 
 use std::ffi::{OsStr, OsString};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -282,7 +282,7 @@ impl Request {
     }
 }
 
-fn file_and_name<'a>(
+pub fn file_and_name<'a>(
     args: impl Iterator<Item = &'a OsString>,
 ) -> Result<(Option<PathBuf>, Option<String>), Error> {
     let mut args = args;
@@ -325,14 +325,14 @@ pub fn failure(message: impl Into<String>) -> Error {
 }
 
 /// The closest directory above that belongs to a repository.
-struct Found {
-    root: PathBuf,
-    has_git: bool,
-    has_jj: bool,
+pub struct Found {
+    pub root: PathBuf,
+    pub has_git: bool,
+    pub has_jj: bool,
 }
 
 impl Found {
-    fn above(cwd: &Path) -> Result<Self, Error> {
+    pub fn above(cwd: &Path) -> Result<Self, Error> {
         if std::env::var_os("GIT_DIR").is_some() {
             // As in a hook. Git knows what the variable stands for.
             let root = run("git", &["rev-parse", "--show-toplevel"], cwd)?;
@@ -367,11 +367,16 @@ pub struct Places {
 }
 
 impl Places {
-    fn new(root: &Path, cwd: &Path) -> Self {
+    pub fn new(root: &Path, cwd: &Path) -> Self {
         Self {
             root: root.to_owned(),
             cwd: cwd.to_owned(),
         }
+    }
+
+    /// Whether an argument names something in the current directory.
+    pub fn is_on_disk(&self, given: &OsStr) -> bool {
+        self.cwd.join(given).symlink_metadata().is_ok()
     }
 
     /// Where a file of the repository is on disk.
@@ -419,7 +424,7 @@ impl Places {
 }
 
 /// Resolves `.` and `..` by the names alone.
-fn normalized(path: &Path) -> PathBuf {
+pub fn normalized(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
@@ -462,8 +467,24 @@ pub fn call(
     args: &[impl AsRef<OsStr>],
     dir: &Path,
 ) -> Result<Output, Failure> {
+    call_with(program, args, dir, &[])
+}
+
+/// Like `call`, with something to read, which has to be short.
+pub fn call_with(
+    program: &'static str,
+    args: &[impl AsRef<OsStr>],
+    dir: &Path,
+    input: &[u8],
+) -> Result<Output, Failure> {
     let mut command = Command::new(program);
-    command.args(args).current_dir(dir).stdin(Stdio::null());
+    command.args(args).current_dir(dir);
+    command.stdin(if input.is_empty() {
+        Stdio::null()
+    } else {
+        Stdio::piped()
+    });
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     command
         // Reading must not write anything, not even to speed up later calls.
         .env("GIT_OPTIONAL_LOCKS", "0")
@@ -472,7 +493,14 @@ pub fn call(
         .env_remove("GIT_DIFF_OPTS")
         .env_remove("GIT_EXTERNAL_DIFF")
         .env("LC_ALL", "C");
-    match command.output() {
+    let output = command.spawn().and_then(|mut child| {
+        if let Some(mut stdin) = child.stdin.take() {
+            // A program that stops early says why by itself.
+            let _ = stdin.write_all(input);
+        }
+        child.wait_with_output()
+    });
+    match output {
         Ok(output) => Ok(Output {
             is_success: output.status.success(),
             stdout: output.stdout,
@@ -491,20 +519,27 @@ pub fn run(
     args: &[impl AsRef<OsStr>],
     dir: &Path,
 ) -> Result<Output, Failure> {
-    let output = call(program, args, dir)?;
-    if output.is_success {
-        return Ok(output);
+    call(program, args, dir)?.checked(program)
+}
+
+impl Output {
+    /// Takes the messages of a call that failed as its error.
+    pub fn checked(self, program: &str) -> Result<Self, Failure> {
+        let output = self;
+        if output.is_success {
+            return Ok(output);
+        }
+        // jj says on every call that it recorded something on the side.
+        let lines = output.stderr.lines();
+        let lines = lines.filter(|line| !line.contains("left uncommitted because"));
+        let message = lines.collect::<Vec<_>>().join("\n");
+        let message = message.trim();
+        let message = ["fatal: ", "error: ", "Error: "]
+            .iter()
+            .find_map(|label| message.strip_prefix(label))
+            .unwrap_or(message);
+        Err(Failure::Failed(failure(format!("{program}: {message}"))))
     }
-    // jj says on every call that it recorded something on the side.
-    let lines = output.stderr.lines();
-    let lines = lines.filter(|line| !line.contains("left uncommitted because"));
-    let message = lines.collect::<Vec<_>>().join("\n");
-    let message = message.trim();
-    let message = ["fatal: ", "error: ", "Error: "]
-        .iter()
-        .find_map(|label| message.strip_prefix(label))
-        .unwrap_or(message);
-    Err(Failure::Failed(failure(format!("{program}: {message}"))))
 }
 
 /// Splits paths into groups that each fit into one call.

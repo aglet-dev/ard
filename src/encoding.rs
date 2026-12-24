@@ -1,6 +1,5 @@
 //! Text encodings: detection, and decoding a file piece by piece.
 
-use std::fs::File;
 use std::io::{self, Cursor, Read, Seek};
 
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
@@ -58,10 +57,11 @@ impl TextEncoding {
 
 /// Recognizes a byte order mark. Without one the file is taken for UTF-8,
 /// which `decode` verifies. Returns `None` for a binary file.
-pub fn sniff(file: &mut File) -> io::Result<Option<TextEncoding>> {
+pub fn sniff(file: &mut (impl Read + Seek)) -> io::Result<Option<TextEncoding>> {
     let mut start = Vec::new();
     file.rewind()?;
-    file.take(BINARY_CHECK_BYTES as u64)
+    file.by_ref()
+        .take(BINARY_CHECK_BYTES as u64)
         .read_to_end(&mut start)?;
     Ok(sniff_bytes(&start))
 }

@@ -24,7 +24,6 @@
 //! If several patterns match one symbol, the first one in the file counts.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::File;
 use std::io::{Read, Seek};
 use std::ops::Range;
 use std::path::Path;
@@ -33,13 +32,14 @@ use serde::{Serialize, Serializer};
 use tree_sitter::{Node, Parser, Tree};
 
 use crate::blocks::{self, Block, blocks};
+use crate::content::Content;
 use crate::data::Parts;
 use crate::encoding::{self, TextEncoding};
 use crate::errors::Unparsed;
 use crate::language::Language;
 use crate::model::{Error, ErrorCode};
 use crate::query::Query;
-use crate::reader::{binary, cannot_read, open};
+use crate::reader::{binary, cannot_read};
 use crate::{shell, swift};
 
 /// Larger files are refused: a syntax tree takes many times their size.
@@ -221,19 +221,23 @@ impl Structure {
 }
 
 pub fn parse(path: &Path) -> Result<Outline, Error> {
+    parse_content(path, &mut Content::open(path)?)
+}
+
+/// The same for content that is open already. `path` is where it is from.
+pub(crate) fn parse_content(path: &Path, file: &mut Content) -> Result<Outline, Error> {
     let failed = |error| cannot_read(path, &error);
-    let mut file = open(path).map_err(failed)?;
-    let Some(encoding) = encoding::sniff(&mut file).map_err(failed)? else {
+    let Some(encoding) = encoding::sniff(file).map_err(failed)? else {
         return Err(binary(path));
     };
     let language = match Language::supported(path) {
         Ok(language) => language,
-        Err(error) => script_language(&mut file).map_err(failed)?.ok_or(error)?,
+        Err(error) => script_language(file).map_err(failed)?.ok_or(error)?,
     };
-    if file.metadata().map_err(failed)?.len() > MAX_BYTES {
+    if file.size().map_err(failed)? > MAX_BYTES {
         return Err(too_large(path));
     }
-    let (text, encoding, replacements) = decode(&mut file, encoding).map_err(failed)?;
+    let (text, encoding, replacements) = decode(file, encoding).map_err(failed)?;
     let language = language.refine(path, &text);
     let (tree, symbols) = symbols_of(&text, language);
     let breaks = text.bytes().filter(|byte| *byte == b'\n').count();
@@ -253,7 +257,7 @@ pub fn parse(path: &Path) -> Result<Outline, Error> {
 }
 
 /// Judges by the interpreter that the first line names.
-fn script_language(file: &mut File) -> std::io::Result<Option<Language>> {
+fn script_language(file: &mut Content) -> std::io::Result<Option<Language>> {
     let mut start = Vec::new();
     file.rewind()?;
     file.by_ref().take(200).read_to_end(&mut start)?;
@@ -312,7 +316,7 @@ fn too_large(path: &Path) -> Error {
 
 /// The whole text, decoded as `read` does, so that lines are the same.
 fn decode(
-    file: &mut File,
+    file: &mut Content,
     mut encoding: TextEncoding,
 ) -> std::io::Result<(String, TextEncoding, usize)> {
     let mut text = String::new();

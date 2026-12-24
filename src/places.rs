@@ -55,7 +55,7 @@ impl Place {
     }
 
     /// The argument that `parse` takes.
-    fn to_arg(&self) -> OsString {
+    pub(crate) fn to_arg(&self) -> OsString {
         let mut arg = operand(&self.path);
         for (index, span) in self.spans.iter().enumerate() {
             arg.push(if index == 0 { ":" } else { "," });
@@ -82,6 +82,23 @@ fn from_git_bash(path: &OsStr) -> PathBuf {
         return format!("{}:{}", char::from(*drive), &text[2..]).into();
     }
     path.into()
+}
+
+/// Git Bash takes `origin/main:.github/x.yml` for a list of paths, and turns it
+/// into `origin\main;.github\x.yml`. This undoes that, unless there is a file of
+/// that name.
+pub fn undo_git_bash(arg: &OsStr) -> OsString {
+    let list = arg.to_str().filter(|arg| {
+        cfg!(windows)
+            && std::env::var_os("MSYSTEM").is_some()
+            && arg.contains(';')
+            && !arg.contains(':')
+            && Path::new(arg).symlink_metadata().is_err()
+    });
+    match list {
+        Some(list) => list.replace(';', ":").replace('\\', "/").into(),
+        None => arg.to_owned(),
+    }
 }
 
 /// `None` if this is something else, which may be part of a file name.

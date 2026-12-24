@@ -640,7 +640,7 @@ impl Missing {
         let data = match &self.data {
             None => return out,
             Some(MissingData::InFile(choices)) => {
-                return out + &choices.to_text(request.root(), &self.name);
+                return out + &choices.to_text(&self.name);
             }
             Some(MissingData::InTree(data)) => data,
         };

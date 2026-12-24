@@ -5,7 +5,6 @@
 
 use std::collections::VecDeque;
 use std::fmt::Write;
-use std::fs::{self, File};
 use std::io;
 use std::ops::RangeInclusive;
 use std::path::Path;
@@ -14,6 +13,7 @@ use serde::Serialize;
 
 use crate::budget::{Budget, ClippedLine, elide_middle};
 use crate::config::{Config, Overrides};
+use crate::content::Content;
 use crate::document::{self, Format};
 use crate::encoding;
 use crate::errors::Lines;
@@ -158,7 +158,9 @@ pub fn read(path: &Path, selection: Selection, config: &Config) -> Result<Readin
             ([Span { start: line, end }], None, col)
         }
     };
-    let (reading, _) = scan_file(path, &spans, last, col, budget, config)?;
+    spans.iter().try_for_each(|span| span.check())?;
+    let mut content = Content::open(path)?;
+    let (reading, _) = scan_file(path, &mut content, &spans, last, col, budget, config)?;
     Ok(reading)
 }
 
@@ -170,12 +172,27 @@ pub(crate) fn read_spans(
     budget: Budget,
     config: &Config,
 ) -> Result<(Reading, Budget), Error> {
-    scan_file(path, &in_order(spans), None, 1, budget, config)
+    let spans = in_order(spans);
+    spans.iter().try_for_each(|span| span.check())?;
+    read_open(path, &mut Content::open(path)?, &spans, budget, config)
+}
+
+/// The same for content that is open already, and ranges in order. `path` is
+/// where it is from.
+pub(crate) fn read_open(
+    path: &Path,
+    content: &mut Content,
+    spans: &[Span],
+    budget: Budget,
+    config: &Config,
+) -> Result<(Reading, Budget), Error> {
+    scan_file(path, content, spans, None, 1, budget, config)
 }
 
 /// Reads a part of one line, to which the line limit does not apply.
 pub(crate) fn read_columns(
     path: &Path,
+    content: &mut Content,
     line: usize,
     columns: RangeInclusive<usize>,
     budget: Budget,
@@ -187,7 +204,15 @@ pub(crate) fn read_columns(
     };
     let wanted = columns.end() + 1 - columns.start();
     let for_line = budget.for_line(wanted);
-    let (mut reading, used) = scan_file(path, &[span], None, *columns.start(), for_line, config)?;
+    let (mut reading, used) = scan_file(
+        path,
+        content,
+        &[span],
+        None,
+        *columns.start(),
+        for_line,
+        config,
+    )?;
     // What comes after the part in its line was not asked for.
     if let [line] = &mut reading.data.lines[..]
         && line.text.chars().count() == wanted
@@ -202,24 +227,15 @@ pub(crate) fn read_columns(
 /// least one, in the order of the file.
 fn scan_file(
     path: &Path,
+    file: &mut Content,
     spans: &[Span],
     last: Option<usize>,
     col: usize,
     budget: Budget,
     config: &Config,
 ) -> Result<(Reading, Budget), Error> {
-    spans.iter().try_for_each(|span| span.check())?;
     let failed = |error| cannot_read(path, &error);
-    let mut file = open(path).map_err(|error| {
-        let mut error = failed(error);
-        if path.is_dir()
-            && let Some(command) = command_line(&resume::outline_args(path))
-        {
-            error.message += &format!("; list it with '{command}'");
-        }
-        error
-    })?;
-    let format = Format::of(path, &mut file).map_err(failed)?;
+    let format = Format::of(path, file).map_err(failed)?;
     let is_raw = config.raw || (format == Some(Format::Notebook) && col > 1);
     let mut note = None;
     if let Some(format) = format.filter(|_| !is_raw && last.is_none()) {
@@ -230,12 +246,12 @@ fn scan_file(
             config,
             col,
         };
-        match document::read(format, &mut file, request)? {
+        match document::read(format, file, request)? {
             document::Outcome::Read(reading) => return Ok(*reading),
             document::Outcome::Plain(reason) => note = Some(reason),
         }
     }
-    let Some(mut encoding) = encoding::sniff(&mut file).map_err(failed)? else {
+    let Some(mut encoding) = encoding::sniff(file).map_err(failed)? else {
         let mut error = binary(path);
         if format == Some(Format::Pdf)
             && let Some(command) = command_line(&resume::read_args(path))
@@ -247,11 +263,11 @@ fn scan_file(
     let mut scan = |spans: &[Span]| {
         let new = || Scanner::new(spans, col, budget.clone(), config.no_line_numbers);
         let mut scanner = new();
-        let mut decoded = encoding::decode(&mut file, encoding, |text| scanner.push(text));
+        let mut decoded = encoding::decode(file, encoding, |text| scanner.push(text));
         if let Ok(None) = decoded {
-            encoding = encoding::identify(&mut file)?;
+            encoding = encoding::identify(file)?;
             scanner = new();
-            decoded = encoding::decode(&mut file, encoding, |text| scanner.push(text));
+            decoded = encoding::decode(file, encoding, |text| scanner.push(text));
         }
         let replacements = decoded?.unwrap_or_default();
         let total_lines = scanner.finish();
@@ -300,9 +316,7 @@ fn scan_file(
     });
     let hidden = not_reached.into_iter().chain(cut).collect();
     let has_outline = Language::supported(path).is_ok()
-        && file
-            .metadata()
-            .is_ok_and(|file| file.len() <= syntax::MAX_BYTES);
+        && file.size().is_ok_and(|length| length <= syntax::MAX_BYTES);
     let end = scanner.lines.last().map_or(0, |line| line.n);
     let reading = Reading {
         data: ReadData {
@@ -353,19 +367,6 @@ pub(crate) fn past_end(
         Some(_) => Err(error),
         None => Ok(Some(error)),
     }
-}
-
-/// Opens a regular file. Anything else could block, or never end, and could
-/// not be read again by the next command.
-pub(crate) fn open(path: &Path) -> io::Result<File> {
-    let kind = fs::metadata(path)?;
-    if kind.is_dir() {
-        return Err(io::Error::other("it is a directory"));
-    }
-    if !kind.is_file() {
-        return Err(io::Error::other("it is not a regular file"));
-    }
-    File::open(path)
 }
 
 pub(crate) fn cannot_read(path: &Path, error: &io::Error) -> Error {
