@@ -37,6 +37,10 @@ pub struct SymbolData {
     pub symbol: Position,
     /// Where else the symbol is declared without its body.
     pub declarations: Vec<Lines>,
+    /// What other files add to the symbol, or where they declare it. Only looked
+    /// for in a directory.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub elsewhere: Vec<Elsewhere>,
     #[serde(flatten)]
     pub text: ReadData,
 }
@@ -49,12 +53,27 @@ pub struct Position {
     pub end: usize,
 }
 
+#[derive(Debug, Serialize)]
+pub struct Elsewhere {
+    pub path: String,
+    #[serde(flatten)]
+    pub symbol: Position,
+}
+
+/// The one symbol that a name stands for.
+#[derive(Debug)]
+pub(crate) struct Pick {
+    pub path: PathBuf,
+    pub language: Language,
+    pub unparsed: Unparsed,
+    pub symbol: Position,
+    pub declarations: Vec<Lines>,
+    pub elsewhere: Vec<Elsewhere>,
+}
+
 #[derive(Debug)]
 pub struct Extract {
-    language: Language,
-    unparsed: Unparsed,
-    symbol: Position,
-    declarations: Vec<Lines>,
+    pick: Pick,
     reading: Reading,
 }
 
@@ -71,13 +90,13 @@ pub struct Choices {
     pub suggestions: Vec<String>,
     #[serde(skip)]
     left_out: usize,
+    #[serde(skip)]
+    noun: &'static str,
     /// The command that was run, up to the name. Selects a candidate, too.
     #[serde(skip)]
     command: Vec<OsString>,
     #[serde(skip)]
     file: PathBuf,
-    #[serde(skip)]
-    noun: &'static str,
 }
 
 #[derive(Debug)]
@@ -85,6 +104,17 @@ pub struct NotFound {
     pub error: Error,
     /// `None` if the file could not be searched.
     pub choices: Option<Box<Choices>>,
+}
+
+impl NotFound {
+    /// Lets candidates be selected with another command than `ard symbol`.
+    /// `command` is what was run, up to the name.
+    pub(crate) fn of_command(mut self, command: &[OsString]) -> Self {
+        if let Some(choices) = &mut self.choices {
+            choices.command = command.to_vec();
+        }
+        self
+    }
 }
 
 impl From<Error> for NotFound {
@@ -105,46 +135,19 @@ pub fn symbol(
 ) -> Result<Extract, NotFound> {
     let mut content = Content::open(path)?;
     let source = syntax::parse_content(path, &mut content)?;
-    let One {
-        symbol,
-        declarations,
-    } = one(
-        &source,
-        path,
-        name,
-        line,
-        &["ard".into(), "symbol".into(), operand(path)],
-        config,
-    )?;
-    let span = Span {
-        start: symbol.start,
-        end: Some(symbol.end),
-    };
-    Ok(Extract {
-        language: source.language,
-        unparsed: source.unparsed.clone(),
-        declarations,
-        symbol: Position::of(symbol),
-        reading: reader::read_lines(path, &mut content, span, config)?,
-    })
+    let pick = pick(&source, path, name, line, config)?;
+    let reading = reader::read_lines(path, &mut content, pick.span(), config)?;
+    Ok(Extract { pick, reading })
 }
 
-/// The symbol that a name stands for.
-pub(crate) struct One<'a> {
-    pub symbol: &'a Symbol,
-    pub declarations: Vec<Lines>,
-}
-
-/// Finds one symbol in a file. Otherwise, the error has something to choose
-/// from. `command` is what was run, up to the name.
-pub(crate) fn one<'a>(
-    source: &'a Outline,
+/// Finds a symbol in a file that has been parsed.
+pub(crate) fn pick(
+    source: &Outline,
     path: &Path,
     name: &str,
     line: Option<usize>,
-    command: &[OsString],
     config: &Config,
-) -> Result<One<'a>, NotFound> {
+) -> Result<Pick, NotFound> {
     let query = Name::new(name, source.language);
     let noun = source.language.noun();
     let Found { matches, selected } = find(&source.symbols, &query, line);
@@ -163,9 +166,9 @@ pub(crate) fn one<'a>(
             left_out: candidates.len() - shown.len(),
             candidates: shown,
             suggestions,
-            command: command.to_vec(),
-            file: path.to_owned(),
             noun,
+            command: vec!["ard".into(), "symbol".into(), operand(path)],
+            file: path.to_path_buf(),
         }))
     };
     let shown_path = path.display();
@@ -211,15 +214,49 @@ pub(crate) fn one<'a>(
     let declarations = matches.iter().filter(|other| {
         other.is_declaration && other.name == first.name && other.start != first.start
     });
-    Ok(One {
-        symbol: first,
+    Ok(Pick {
+        path: path.to_path_buf(),
+        language: source.language,
+        unparsed: source.unparsed.clone(),
         declarations: declarations
             .map(|other| Lines {
                 start: other.start,
                 end: other.end,
             })
             .collect(),
+        symbol: Position::of(first),
+        elsewhere: Vec::new(),
     })
+}
+
+impl Position {
+    pub(crate) fn of(symbol: &Symbol) -> Self {
+        Self {
+            kind: symbol.kind,
+            name: symbol.name.clone(),
+            start: symbol.start,
+            end: symbol.end,
+        }
+    }
+}
+
+impl Pick {
+    pub(crate) fn span(&self) -> Span {
+        Span {
+            start: self.symbol.start,
+            end: Some(self.symbol.end),
+        }
+    }
+
+    /// Reads the symbol, and returns what is left of the budget as well.
+    pub(crate) fn read(self, budget: Budget, config: &Config) -> Result<(Extract, Budget), Error> {
+        let (reading, budget) = reader::read_spans(&self.path, &[self.span()], budget, config)?;
+        let extract = Extract {
+            pick: self,
+            reading,
+        };
+        Ok((extract, budget))
+    }
 }
 
 /// The symbols that go by a name.
@@ -393,7 +430,7 @@ fn innermost<'a>(matches: &[&'a Symbol], line: usize) -> Vec<&'a Symbol> {
 
 /// Leaves out what only goes along with another match: the impl blocks, the
 /// extensions and the constructors of a type, and declarations of something that is defined.
-fn without_secondary<'a>(matches: &[&'a Symbol]) -> Vec<&'a Symbol> {
+pub(crate) fn without_secondary<'a>(matches: &[&'a Symbol]) -> Vec<&'a Symbol> {
     let is_addition = |symbol: &Symbol| matches!(symbol.kind, Kind::Impl | Kind::Extension);
     let is_secondary = |symbol: &Symbol| {
         let owner = symbol.name.rsplit_once("::");
@@ -412,53 +449,103 @@ fn without_secondary<'a>(matches: &[&'a Symbol]) -> Vec<&'a Symbol> {
 impl Extract {
     /// Text output: header, numbered lines, then a command for hidden text.
     pub fn to_text(&self, path: &Path, limits: &Overrides) -> String {
-        let (symbol, data) = (&self.symbol, &self.reading.data);
+        let mut out = self.header();
+        self.reading.push_body(&mut out, path, limits);
+        self.push_places(&mut out, self.reading.hidden.is_empty(), limits);
+        out
+    }
+
+    /// One of several symbols. How to go on is left to the caller.
+    pub(crate) fn push_section(&self, out: &mut String, limits: &Overrides) {
+        *out += &self.header();
+        let has_hints = self
+            .reading
+            .push_lines_and_cuts(out, &self.pick.path, limits);
+        self.push_places(out, !has_hints, limits);
+    }
+
+    /// Lines that did not fit.
+    pub(crate) fn rest(&self) -> &[Span] {
+        &self.reading.rest
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.pick.path
+    }
+
+    /// Whether the budget was spent before its first line.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.reading.data.lines.is_empty()
+    }
+
+    pub(crate) fn into_pick(self) -> Pick {
+        self.pick
+    }
+
+    /// The command for the first text that was left out.
+    pub(crate) fn first_cut(&self, limits: &Overrides) -> Option<Vec<OsString>> {
+        let first = self.reading.hidden.first();
+        first.map(|first| first.args(&self.pick.path, limits))
+    }
+
+    fn header(&self) -> String {
+        let (symbol, data) = (&self.pick.symbol, &self.reading.data);
         let name = elide_middle(&symbol.name, MAX_HEADER_NAME);
         let of = if data.end < symbol.end {
             format!(" of {}-{}", symbol.start, symbol.end)
         } else {
             String::new()
         };
-        let mut out = format!(
+        format!(
             "{}:{}{of} | {} {name}{}{}{}\n",
             header_path(&data.path),
             line_range(data.start, data.end),
             symbol.kind.name(),
             encoding_cell(&data.encoding, data.encoding_guessed, data.replacements),
-            self.unparsed.header_note(),
+            self.pick.unparsed.header_note(),
             truncation_note(!self.reading.hidden.is_empty()),
-        );
-        self.reading.push_body(&mut out, path, limits);
-        if !self.declarations.is_empty() {
-            if self.reading.hidden.is_empty() {
-                push_end_of_code(&mut out, limits);
-            }
-            let shown = self.declarations.iter().take(MAX_DECLARATIONS);
+        )
+    }
+
+    /// Where else there is something of the symbol.
+    fn push_places(&self, out: &mut String, is_behind_code: bool, limits: &Overrides) {
+        let Pick {
+            declarations,
+            elsewhere,
+            ..
+        } = &self.pick;
+        if is_behind_code && !(declarations.is_empty() && elsewhere.is_empty()) {
+            push_end_of_code(out, limits);
+        }
+        let more = |count: usize| match count.saturating_sub(MAX_DECLARATIONS) {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        if !declarations.is_empty() {
+            let shown = declarations.iter().take(MAX_DECLARATIONS);
             let lines: Vec<String> = shown
                 .map(|lines| format!("{}-{}", lines.start, lines.end))
                 .collect();
-            let more = match self.declarations.len() - lines.len() {
-                0 => String::new(),
-                more => format!(" and {more} more"),
-            };
+            let more = more(declarations.len());
             let _ = writeln!(out, "also declared at: {}{more}", lines.join(", "));
         }
-        out
+        if !elsewhere.is_empty() {
+            let shown = elsewhere.iter().take(MAX_DECLARATIONS);
+            let places: Vec<String> = shown
+                .map(|Elsewhere { path, symbol }| {
+                    let lines = line_range(symbol.start, symbol.end);
+                    format!("{}:{lines} {}", header_path(path), symbol.kind.name())
+                })
+                .collect();
+            let more = more(elsewhere.len());
+            let _ = writeln!(out, "see also: {}{more}", places.join(", "));
+        }
     }
 
     pub fn to_envelope(self, path: &Path, limits: &Overrides) -> Envelope<SymbolData> {
         let next = self.reading.hidden.first();
         let next = next.map(|next| next.args(path, limits));
-        let data = SymbolData {
-            language: self.language.name(),
-            partial: !self.unparsed.is_empty(),
-            unparsed: self.unparsed.lines,
-            more_unparsed: self.unparsed.more,
-            symbol: self.symbol,
-            declarations: self.declarations,
-            text: self.reading.data,
-        };
-        let envelope = Envelope::success("symbol", data);
+        let envelope = Envelope::success("symbol", SymbolData::from(self));
         match next {
             Some(args) => envelope.truncated(json_args(&args)),
             None => envelope,
@@ -466,13 +553,17 @@ impl Extract {
     }
 }
 
-impl Position {
-    pub(crate) fn of(symbol: &Symbol) -> Self {
+impl From<Extract> for SymbolData {
+    fn from(Extract { pick, reading }: Extract) -> Self {
         Self {
-            kind: symbol.kind,
-            name: symbol.name.clone(),
-            start: symbol.start,
-            end: symbol.end,
+            language: pick.language.name(),
+            partial: !pick.unparsed.is_empty(),
+            unparsed: pick.unparsed.lines,
+            more_unparsed: pick.unparsed.more,
+            symbol: pick.symbol,
+            declarations: pick.declarations,
+            elsewhere: pick.elsewhere,
+            text: reading.data,
         }
     }
 }

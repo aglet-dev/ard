@@ -244,16 +244,7 @@ impl Readings {
         let Some(first) = self.rest.first() else {
             return out;
         };
-        reader::push_end_of_code(&mut out, limits);
-        let (next, later) = self.rest.split_at(self.rest.len().min(MAX_NEXT_PLACES));
-        if let Some(command) = command_line(&args(next, limits)) {
-            let _ = writeln!(out, "next: {command}");
-        }
-        if let Some(place) = later.first() {
-            let count = plural(later.len(), "more file");
-            let path = on_one_line(&place.path.to_string_lossy());
-            let _ = writeln!(out, "then: {count}, from {path} on");
-        }
+        push_next(&mut out, &self.rest, limits);
         let stopped = self
             .files
             .iter()
@@ -325,7 +316,24 @@ fn finish<T: Serialize>(
     .to_json()
 }
 
-fn args(places: &[Place], limits: &Overrides) -> Vec<OsString> {
+/// Prints the command for what was not reached.
+pub(crate) fn push_next(out: &mut String, rest: &[Place], limits: &Overrides) {
+    if rest.is_empty() {
+        return;
+    }
+    reader::push_end_of_code(out, limits);
+    let (next, later) = rest.split_at(rest.len().min(MAX_NEXT_PLACES));
+    if let Some(command) = command_line(&args(next, limits)) {
+        let _ = writeln!(out, "next: {command}");
+    }
+    if let Some(place) = later.first() {
+        let count = plural(later.len(), "more file");
+        let path = on_one_line(&place.path.to_string_lossy());
+        let _ = writeln!(out, "then: {count}, from {path} on");
+    }
+}
+
+pub(crate) fn args(places: &[Place], limits: &Overrides) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["ard".into(), "read".into()];
     args.extend(places.iter().map(Place::to_arg));
     push_limits(&mut args, limits);

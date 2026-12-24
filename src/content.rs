@@ -7,6 +7,7 @@ use std::path::Path;
 use crate::history::version;
 use crate::model::Error;
 use crate::reader::cannot_read;
+use crate::resume::{command_line, outline_args};
 
 /// Can be read more than once, from the start each time.
 #[derive(Debug)]
@@ -33,7 +34,15 @@ impl Content {
     }
 
     pub(crate) fn on_disk(path: &Path) -> Result<Self, Error> {
-        let file = open(path).map_err(|error| cannot_read(path, &error))?;
+        let file = open(path).map_err(|error| {
+            let mut error = cannot_read(path, &error);
+            if path.is_dir()
+                && let Some(command) = command_line(&outline_args(path))
+            {
+                error.message += &format!("; list it with '{command}'");
+            }
+            error
+        })?;
         Ok(Self::Disk(file))
     }
 

@@ -460,8 +460,8 @@ impl Resolved {
         let source = syntax::parse_content(&shown, &mut content)?;
         // The name comes last, and is given with what is chosen.
         let before = &command[..command.len() - 1];
-        let position = symbol::one(&source, &shown, name, line, before, config)?.symbol;
-        let position = Position::of(position);
+        let picked = symbol::pick(&source, &shown, name, line, config);
+        let position = picked.map_err(|error| error.of_command(before))?.symbol;
 
         let mut lines = OsString::from(format!("-L{},{}:", position.start, position.end));
         lines.push(path_from_bytes(&to_git(path)));

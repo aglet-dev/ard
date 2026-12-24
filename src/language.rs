@@ -1,7 +1,7 @@
 //! The languages of `ard outline`: file extensions, grammars and queries.
 //!
-//! Markdown has no grammar here; see `markdown.rs`. A query in `queries/` names what to list. Its captures are explained in
-//! `syntax.rs`.
+//! Markdown has no grammar here; see `markdown.rs`. A query in `queries/` names
+//! what to list. Its captures are explained in `syntax.rs`.
 
 use std::path::Path;
 
@@ -141,6 +141,12 @@ impl Language {
 
     pub fn is_markdown(self) -> bool {
         matches!(self, Self::Markdown | Self::Mdx)
+    }
+
+    /// Whether such files define functions and types. In directories, these come
+    /// before others that have an outline as well.
+    pub fn is_code(self) -> bool {
+        !self.is_markdown()
     }
 
     /// What the parts of a file are called.

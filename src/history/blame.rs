@@ -102,8 +102,8 @@ pub fn blame(query: &Query, config: &Config) -> Result<Blame, NotFound> {
             }
             let source = syntax::parse_content(given, &mut content)?;
             let command = ["ard".into(), "blame".into(), operand(given)];
-            let one = symbol::one(&source, given, name, query.line, &command, config)?;
-            let found = Position::of(one.symbol);
+            let picked = symbol::pick(&source, given, name, query.line, config);
+            let found = picked.map_err(|error| error.of_command(&command))?.symbol;
             let span = Span {
                 start: found.start,
                 end: Some(found.end),

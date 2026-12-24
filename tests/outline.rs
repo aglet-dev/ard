@@ -661,7 +661,7 @@ fn files_it_cannot_outline_are_refused_with_the_right_code() {
         (&["large.rs"], "io", "10 MB"),
         (&["a.rs"], "binary", "binary"),
         (&["missing.rs"], "io", "cannot read"),
-        (&["."], "io", "directory"),
+        (&["missing"], "io", "cannot read"),
         (&["b.rs", "--skip", "1"], "usage", "1 symbol"),
         (&["b.rs", "--skip", "x"], "usage", "--skip"),
     ];

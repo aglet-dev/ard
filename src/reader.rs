@@ -522,6 +522,17 @@ impl Reading {
     pub(crate) fn push_section(&self, out: &mut String, path: &Path, limits: &Overrides) {
         *out += &self.header(limits);
         out.push('\n');
+        self.push_lines_and_cuts(out, path, limits);
+    }
+
+    /// The numbered lines, and commands for the ends of long ones. Returns
+    /// whether there are such commands.
+    pub(crate) fn push_lines_and_cuts(
+        &self,
+        out: &mut String,
+        path: &Path,
+        limits: &Overrides,
+    ) -> bool {
         match self.view {
             Some(view) => self.push_document(out, view, limits),
             None => self.push_lines(out, limits),
@@ -534,6 +545,7 @@ impl Reading {
             push_end_of_code(out, limits);
         }
         push_cut_lines(out, &cut, path, limits);
+        !cut.is_empty()
     }
 
     /// The command for the outline, if lines were left out.

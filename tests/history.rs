@@ -185,6 +185,29 @@ fn an_old_version_reads_like_a_file_on_disk() {
     });
     assert_eq!(lines.collect::<Vec<_>>().join("\n") + "\n", old);
 
+    // Several names, or files, at once.
+    let both = repo.ard(&["symbol", "main~1:a.rs", "open", "close"]);
+    assert_eq!(
+        both,
+        repo.ard(&["symbol", "old.rs", "open", "close"])
+            .replace("old.rs", "main~1:a.rs")
+    );
+    let both = repo.ard(&["symbol", "-r", "main~1", "a.rs", "open", "close"]);
+    assert!(both.contains("Reader::open") && both.contains("Reader::close"));
+    let two = repo.ard(&["outline", "main~1:a.rs", "a.rs"]);
+    assert!(
+        two.contains("struct Reader") && two.contains("function other"),
+        "{two}"
+    );
+    assert_eq!(
+        repo.error(&["symbol", "-r", "main~1", "open"], 2),
+        "error: -r needs the name of a file\n"
+    );
+    assert_eq!(
+        repo.error(&["outline", "-r", "main~1"], 2),
+        "error: -r needs the name of a file\n"
+    );
+
     // Next to files on disk.
     assert_eq!(
         repo.ard(&["read", "main~1:a.rs:1", "a.rs", "main:a.rs"]),
