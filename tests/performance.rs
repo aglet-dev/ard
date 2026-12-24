@@ -143,7 +143,7 @@ fn repository(dir: &std::path::Path) {
 fn searching_10_000_files_takes_less_than_200_ms() {
     let dir = directory("performance_search");
     repository(&dir);
-    let cases: [(&str, &[&str]); 8] = [
+    let cases: [(&str, &[&str]); 12] = [
         ("one match, in the last file", &["fn rare_name"]),
         ("no match", &["fn missing_name"]),
         ("ignoring case", &["-i", "FN RARE_NAME"]),
@@ -155,6 +155,16 @@ fn searching_10_000_files_takes_less_than_200_ms() {
         ("20 of 500 matches, whole functions", &["common_name", "-W"]),
         ("20 of 1.2 million matches", &["value"]),
         ("every line", &["^"]),
+        ("files with one of 500 matches", &["common_name", "-l"]),
+        ("files with one of 1.2 million matches", &["value", "-c"]),
+        (
+            "5,000 files chosen by globs",
+            &["value", "-c", "-g", "package_*/**/*.rs", "-g", "!file_1*"],
+        ),
+        (
+            "no file that globs let through",
+            &["common_name", "-g", "*.py"],
+        ),
     ];
     let mut slowest = Duration::ZERO;
     for (name, args) in cases {

@@ -10,9 +10,12 @@
 //! last match that is shown, matches are only counted.
 
 mod enclosing;
+mod files;
+mod globs;
 pub mod grep_syntax;
 mod page;
 mod scan;
+mod tally;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -34,9 +37,13 @@ use crate::reader::{binary, cannot_read, on_one_line, plural};
 use crate::resume::{command_line, operand};
 
 pub use enclosing::{Owner, Part};
+use files::Files;
+pub use files::{FileCount, FilesData, FilesResult, Listing};
+pub use globs::Globs;
 use page::Page;
 pub use page::{FileMatches, Line, SearchData, SearchResult};
 use scan::{Needle, Scanned};
+use tally::{Found, Tally};
 
 /// Files handed to a searching thread at a time.
 const BATCH: usize = 32;
@@ -51,6 +58,11 @@ pub struct Query {
     pub pattern: String,
     /// Searched in this order. The current directory if empty.
     pub paths: Vec<PathBuf>,
+    /// Limits which files in directories are searched.
+    pub globs: Globs,
+    /// `list` needs to know what to print of each file. `search`, which prints
+    /// lines, does not look at this.
+    pub listing: Option<Listing>,
     /// Lines shown on each side of a match.
     pub context: usize,
     /// Show the function or type that a match is in. `context` then only
@@ -59,7 +71,8 @@ pub struct Query {
     pub ignore_case: bool,
     /// The pattern is plain text.
     pub fixed: bool,
-    /// Matches to pass over, which an earlier search has shown.
+    /// Matches to pass over, which an earlier search has shown; files with a
+    /// match in `list`.
     pub skip: usize,
     pub no_ignore: bool,
     pub hidden: bool,
@@ -67,44 +80,65 @@ pub struct Query {
 
 /// Fails with `NotFound` if there is no match.
 pub fn search(query: &Query, config: &Config) -> Result<SearchResult, Error> {
-    let page = run(query, compile(query)?, config)?;
+    let mut page = Page::new(query, config);
+    run(query, compile(query)?, config, &mut page)?;
     if page.has_matches() {
         return Ok(page.finish());
     }
-    Err(nothing_to_show(query, config, &page))
+    Err(nothing_to_show(query, config, page.tally()))
 }
 
-fn run(query: &Query, regex: Regex, config: &Config) -> Result<Page, Error> {
-    let mut page = Page::new(query, config);
-    // Context of the last match that is shown ends where the next one begins.
-    let mut shown = query.skip.saturating_add(config.max_matches.get());
-    if query.whole {
-        // The last function shown may hold more matches.
-        shown = shown.saturating_add(crate::blocks::LONG);
+/// Lists the files with a match, at most `limit` of them. Fails with
+/// `NotFound` if there is none.
+pub fn list(
+    query: &Query,
+    limit: Option<NonZeroUsize>,
+    config: &Config,
+) -> Result<FilesResult, Error> {
+    let mut files = Files::new(query, limit, config);
+    run(query, compile(query)?, config, &mut files)?;
+    if !files.is_empty() {
+        return Ok(files.finish());
     }
+    Err(nothing_to_show(query, config, files.tally()))
+}
+
+fn run(query: &Query, regex: Regex, config: &Config, found: &mut impl Found) -> Result<(), Error> {
     let needle = Needle::new(
         regex,
         &query.pattern,
         query.context,
-        shown.saturating_add(1),
+        found.wanted(),
         Budget::new(config).head_chars(),
     );
     let roots = query.roots();
     for root in &roots {
-        match search_root(query, root, &needle, &mut page) {
+        match search_root(query, root, &needle, found) {
             // The others can still be searched.
-            Err(error) if roots.len() > 1 => page.note_unreadable(error.message),
+            Err(error) if roots.len() > 1 => found.tally().note_unreadable(error.message),
             done => done?,
         }
     }
-    Ok(page)
+    Ok(())
 }
 
-fn search_root(query: &Query, root: &Path, needle: &Needle, page: &mut Page) -> Result<(), Error> {
+/// Matching lines, and files that have one.
+fn count(query: &Query, regex: Regex, config: &Config) -> Option<(usize, usize)> {
+    let mut tally = Tally::default();
+    run(query, regex, config, &mut tally).ok()?;
+    (tally.matches > 0).then_some((tally.matches, tally.files))
+}
+
+fn search_root(
+    query: &Query,
+    root: &Path,
+    needle: &Needle,
+    found: &mut impl Found,
+) -> Result<(), Error> {
     let failed = |error| cannot_read(root, &error);
     let kind = fs::metadata(root).map_err(failed)?;
     if kind.is_dir() {
-        search_tree(query, root, needle, page);
+        search_tree(query, root, needle, found);
         return Ok(());
     }
     if !kind.is_file() {
@@ -118,7 +152,7 @@ fn search_root(query: &Query, root: &Path, needle: &Needle, page: &mut Page) -> 
             lines,
             matches,
         } => {
-            page.take(root, &encoding, lines, matches);
+            found.take(root, &encoding, lines, matches);
             Ok(())
         }
     }
@@ -174,14 +208,14 @@ fn grep_readings(query: &Query) -> Vec<(Query, Regex)> {
 
 /// For a pattern without a match: says that it looks written for grep, and
 /// which command finds what was probably meant. That is tried first, since the
-/// pattern can be read in more than one way.
-fn push_grep_hint(message: &mut String, query: &Query, config: &Config) {
+/// pattern can be read in more than one way. Returns whether it finds anything.
+fn push_grep_hint(message: &mut String, query: &Query, config: &Config) -> bool {
     if query.fixed || !grep_syntax::looks_like_grep(&query.pattern) {
-        return;
+        return false;
     }
     let readings = grep_readings(query);
     let Some((likely, _)) = readings.first() else {
-        return;
+        return false;
     };
     let explanation = if grep_syntax::has_escaped_or(&query.pattern) {
         r"\| is a literal | here, and a plain | means 'or'"
@@ -189,58 +223,112 @@ fn push_grep_hint(message: &mut String, query: &Query, config: &Config) {
         r"\+ \? \{ \} are literal characters here, unlike in grep"
     };
     let likely = on_one_line(&likely.pattern);
-    let found = readings.iter().find_map(|(query, regex)| {
-        let page = run(query, regex.clone(), config).ok()?;
-        (page.total_matches() > 0).then(|| (query, page.total_matches()))
-    });
-    match found {
-        Some((query, matches)) => {
-            let count = plural(matches, "matching line");
-            push_command(
-                message,
-                &format!("{explanation}; this finds {count}"),
-                query,
-            );
+    let first_found = |readings: &[(Query, Regex)]| {
+        readings.iter().find_map(|(query, regex)| {
+            let (matches, _) = count(query, regex.clone(), config)?;
+            Some((query.clone(), plural(matches, "matching line")))
+        })
+    };
+    let mut action = "this finds";
+    let mut found = first_found(&readings);
+    if found.is_none() && !query.globs.is_empty() {
+        action = "without -g, this finds";
+        let without = |(query, regex): (Query, Regex)| (query.without_globs(), regex);
+        let readings: Vec<_> = readings.into_iter().map(without).collect();
+        found = first_found(&readings);
+    }
+    if let Some((query, count)) = &found {
+        let label = format!("{explanation}; {action} {count}");
+        push_command(message, &label, query);
+    } else {
+        *message += &format!("\n{explanation}; '{likely}' has no match either");
+    }
+    found.is_some()
+}
+
+/// For a search without a match: whether `-g` is the reason.
+fn push_glob_hint(message: &mut String, query: &Query, config: &Config) {
+    let query = query.without_globs();
+    let found = build(&query).ok();
+    match found.and_then(|regex| count(&query, regex, config)) {
+        Some((matches, files)) => {
+            let matches = plural(matches, "matching line");
+            let files = plural(files, "file");
+            let label = format!("without -g, this finds {matches} in {files}");
+            push_command(message, &label, &query);
         }
-        None => *message += &format!("\n{explanation}; '{likely}' has no match either"),
+        None => *message += "\nthere is no match without -g either",
     }
 }
 
 /// Explains why there is nothing to show, and what might help.
-fn nothing_to_show(query: &Query, config: &Config, page: &Page) -> Error {
-    let matches = page.total_matches();
-    if matches > 0 {
-        let count = plural(matches, "matching line");
+fn nothing_to_show(query: &Query, config: &Config, tally: &Tally) -> Error {
+    if tally.matches > 0 {
+        let count = if query.listing.is_some() {
+            plural(tally.files, "file") + " with a match"
+        } else {
+            plural(tally.matches, "matching line")
+        };
         let message = format!("cannot skip {}: there are only {count}", query.skip);
         return Error::new(ErrorCode::Usage, message);
     }
     let mut message = format!("no match for '{}'", on_one_line(&query.pattern));
     let mut code = ErrorCode::NotFound;
-    if let Some(unreadable) = page.unreadable_note() {
+    // Files are searched if they are given as such.
+    let has_globs = !query.globs.is_empty() && query.roots().iter().any(|root| root.is_dir());
+    let is_left_empty = has_globs && tally.listed == 0;
+    if is_left_empty {
+        message += "; no file in the directories searched passes -g";
+    } else if has_globs {
+        message += &match tally.listed {
+            1 => " in the only file that -g lets through".to_owned(),
+            count => format!(" in the {count} files that -g lets through"),
+        };
+    }
+    if let Some(unreadable) = tally.unreadable_note() {
         // As with grep: the match may be in what could not be read.
         code = ErrorCode::Io;
         message = format!("{message}, but {unreadable}");
     }
-    push_grep_hint(&mut message, query, config);
+    let is_explained = push_grep_hint(&mut message, query, config);
     let has_break = query.pattern.contains('\n');
     if has_break || (!query.fixed && query.pattern.replace(r"\\", "").contains(r"\n")) {
         message +=
             "\nthe pattern is matched against one line at a time, so a line break never matches";
     }
-    if cfg!(windows) && looks_rewritten(&query.pattern) && std::env::var_os("MSYSTEM").is_some() {
-        message += "\nGit Bash turns a leading / of an argument into a Windows path; \
-                    start the pattern with [/] instead";
+    if cfg!(windows) && std::env::var_os("MSYSTEM").is_some() {
+        if looks_rewritten(&query.pattern) {
+            message += "\nGit Bash turns a leading / of an argument into a Windows path; \
+                        start the pattern with [/] instead";
+        }
+        if query.globs.texts().iter().any(|glob| looks_rewritten(glob)) {
+            message += "\nGit Bash turns a leading / of an argument into a Windows path; \
+                        start the glob with ./ instead";
+        }
     }
-    if !query.no_ignore && ignore_rules_skip_files(query, page.files_listed()) {
+    if !query.no_ignore && skips_files(query, tally.listed, true, false) {
         let label = "ignore rules left out some files; to search them too";
-        push_command(
-            &mut message,
-            label,
-            &Query {
-                no_ignore: true,
+        let query = Query {
+            no_ignore: true,
+            ..query.clone()
+        };
+        push_command(&mut message, label, &query);
+    } else if is_left_empty && !query.hidden {
+        // A glob such as `.env` asks for hidden files, which may be ignored too.
+        let finds_files = |no_ignore: &bool| skips_files(query, 0, *no_ignore, true);
+        let no_ignore = [query.no_ignore, true].into_iter().find(finds_files);
+        if let Some(no_ignore) = no_ignore {
+            let label = "-g matches hidden files, which were left out; to search them too";
+            let query = Query {
+                no_ignore,
+                hidden: true,
                 ..query.clone()
-            },
-        );
+            };
+            push_command(&mut message, label, &query);
+        }
+    }
+    if has_globs && !is_explained {
+        push_glob_hint(&mut message, query, config);
     }
     Error::new(code, message)
 }
@@ -265,14 +353,20 @@ fn push_command(message: &mut String, label: &str, query: &Query) {
 /// directory never has what a search is meant to find, so asking for hidden
 /// files alone does not include it.
 fn walk(query: &Query, root: &Path) -> WalkBuilder {
+    walk_with(query, root, query.no_ignore)
+}
+
+fn walk_with(query: &Query, root: &Path, enters_git: bool) -> WalkBuilder {
     let mut builder = WalkBuilder::new(root);
+    let passes_globs = query.globs.filter(root);
     builder
         .standard_filters(!query.no_ignore)
         .hidden(!query.hidden)
-        .require_git(false);
-    if !query.no_ignore {
-        builder.filter_entry(|entry| entry.file_name() != ".git");
-    }
+        .require_git(false)
+        .filter_entry(move |entry| {
+            let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+            (enters_git || entry.file_name() != ".git") && passes_globs(entry.path(), is_dir)
+        });
     builder
 }
 
@@ -287,16 +381,18 @@ fn as_file(entry: Result<ignore::DirEntry, ignore::Error>) -> Option<Result<Path
     }
 }
 
-fn ignore_rules_skip_files(query: &Query, listed: usize) -> bool {
+/// Whether a search with these settings would find more than `listed` files.
+/// Those of git itself do not count.
+fn skips_files(query: &Query, listed: usize, no_ignore: bool, hidden: bool) -> bool {
     let all = Query {
-        no_ignore: true,
+        no_ignore,
+        hidden: hidden || query.hidden,
         ..query.clone()
     };
     let directories = query.roots().into_iter().filter(|root| root.is_dir());
     let files = directories.flat_map(|root| {
-        let mut walk = walk(&all, root);
-        walk.filter_entry(|entry| entry.file_name() != ".git");
-        walk.build().filter_map(as_file).filter(Result::is_ok)
+        let walk = walk_with(&all, root, false).build();
+        walk.filter_map(as_file).filter(Result::is_ok)
     });
     files.take(listed.saturating_add(1)).count() > listed
 }
@@ -328,10 +424,10 @@ impl Cutoff {
 
 type Batch = (usize, Vec<Result<PathBuf, String>>);
 
-fn search_tree(query: &Query, root: &Path, needle: &Needle, page: &mut Page) {
+fn search_tree(query: &Query, root: &Path, needle: &Needle, found: &mut impl Found) {
     let threads = thread::available_parallelism().map_or(1, NonZeroUsize::get);
     let threads = threads.min(MAX_THREADS);
-    let last = if page.is_full() { 0 } else { usize::MAX };
+    let last = if found.is_full() { 0 } else { usize::MAX };
     let cutoff = &Cutoff(AtomicUsize::new(last));
     let mut walk = walk(query, root);
     walk.sort_by_file_name(|a, b| a.cmp(b));
@@ -340,7 +436,7 @@ fn search_tree(query: &Query, root: &Path, needle: &Needle, page: &mut Page) {
     let (done, outcomes) = mpsc::channel();
 
     let listed = thread::scope(|scope| {
-        let lister = scope.spawn(move || list(walk.build(), to_search));
+        let lister = scope.spawn(move || list_files(walk.build(), to_search));
         for _ in 0..threads {
             let done = done.clone();
             let needle = needle.clone();
@@ -363,14 +459,14 @@ fn search_tree(query: &Query, root: &Path, needle: &Needle, page: &mut Page) {
             });
         }
         drop(done);
-        collect(outcomes.into_iter(), cutoff, needle, page);
+        collect(outcomes.into_iter(), cutoff, needle, found);
         lister.join().unwrap_or_default()
     });
-    page.add_files_listed(listed);
+    found.tally().listed += listed;
 }
 
 /// Passes the files on in batches and returns their number.
-fn list(walk: Walk, to_search: mpsc::SyncSender<Batch>) -> usize {
+fn list_files(walk: Walk, to_search: mpsc::SyncSender<Batch>) -> usize {
     let mut files = walk.filter_map(as_file);
     let mut listed = 0;
     for number in 0.. {
@@ -415,7 +511,7 @@ fn collect(
     outcomes: impl Iterator<Item = (usize, Vec<Outcome>)>,
     cutoff: &Cutoff,
     needle: &Needle,
-    page: &mut Page,
+    results: &mut impl Found,
 ) {
     let mut waiting = BTreeMap::new();
     let mut next = 0;
@@ -441,11 +537,11 @@ fn collect(
                         encoding,
                         lines,
                         count,
-                    } => page.take(shown_path(&path), &encoding, lines, count),
-                    Outcome::Unreadable(message) => page.note_unreadable(message),
+                    } => results.take(shown_path(&path), &encoding, lines, count),
+                    Outcome::Unreadable(message) => results.tally().note_unreadable(message),
                 }
             }
-            if page.is_full() {
+            if results.is_full() {
                 cutoff.lower(0);
             }
         }
@@ -463,6 +559,23 @@ impl Query {
             return vec![Path::new(".")];
         }
         self.paths.iter().map(PathBuf::as_path).collect()
+    }
+
+    /// The paths as they are named in JSON.
+    fn path_names(&self) -> Vec<String> {
+        let paths = self.roots().into_iter();
+        paths
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// The whole of what `-g` leaves only a part of.
+    fn without_globs(&self) -> Self {
+        Self {
+            globs: Globs::default(),
+            skip: 0,
+            ..self.clone()
+        }
     }
 
     /// Whether the output says where lines are missing in between.
@@ -483,7 +596,11 @@ impl Query {
                 options.push(name.into());
             }
         };
-        flag("-W", self.whole);
+        // These two only matter for lines.
+        let prints_lines = self.listing.is_none();
+        flag("-l", self.listing == Some(Listing::Names));
+        flag("-c", self.listing == Some(Listing::Counts));
+        flag("-W", self.whole && prints_lines);
         flag("-i", self.ignore_case);
         flag("-F", self.fixed);
         flag("--no-ignore", self.no_ignore);
@@ -496,11 +613,19 @@ impl Query {
         };
         let some = |limit: Option<NonZeroUsize>| limit.map(NonZeroUsize::get);
         let is_default = self.context == Self::default_context(self.whole);
-        option("-C", (!is_default).then_some(self.context));
+        option("-C", (!is_default && prints_lines).then_some(self.context));
         option("-m", some(limits.max_matches));
         option("--skip", (self.skip > 0).then_some(self.skip));
         option("--max-chars", some(limits.max_chars));
         option("--max-line-len", some(limits.max_line_len));
+
+        for glob in self.globs.texts() {
+            if glob.starts_with('-') {
+                options.push(format!("--glob={glob}").into());
+            } else {
+                options.extend(["-g".into(), glob.into()]);
+            }
+        }
 
         let mut operands: Vec<OsString> = vec![self.pattern.clone().into()];
         operands.extend(self.paths.iter().map(|path| operand(path)));

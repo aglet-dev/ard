@@ -383,14 +383,38 @@ src/budget.rs
 175	    }
 ```
 
+Where a name is common, look at the files first. `-c` counts the matching lines of
+each file, `-l` prints names only, and `-g` limits the search to some files:
+
+```console
+$ ard search elide_middle src -c
+24 matches in 8 files
+src/budget.rs:6
+src/diff/lines.rs:2
+src/diff/mod.rs:6
+src/outline.rs:2
+src/reader.rs:2
+src/search/page.rs:2
+src/search/tally.rs:2
+src/symbol.rs:2
+$ ard search elide_middle -l -g 'src/*.rs' -g '!budget.rs'
+6 matches in 3 files
+src/outline.rs
+src/reader.rs
+src/symbol.rs
+```
+
 | Option | Meaning |
 | :-- | :-- |
+| `-l` | Only the names of the files with a match |
+| `-c` | Only these names, each with its number of matching lines |
+| `-g GLOB` | Search only files that `GLOB` matches, or with `'!GLOB'` only the others |
 | `-W` | The whole function or type around each match, as in `git grep -W` |
 | `-C N` | Lines of context on each side of a match |
 | `-i` | Ignore case |
 | `-F` | The pattern is plain text |
-| `-m MAX` | Matching lines to print, over all files, 20 by default |
-| `--skip N` | Pass over the first `N` matching lines, as `next:` does |
+| `-m MAX` | Matching lines to print, over all files, 20 by default; with `-l` and `-c`, files to list |
+| `--skip N` | Pass over the first `N` matching lines, or files with `-l` and `-c`, as `next:` does |
 | `--no-ignore` | Search files that `.gitignore` and `.ignore` exclude, too |
 | `--hidden` | Search hidden files, too; `.git` only together with `--no-ignore` |
 
@@ -407,6 +431,17 @@ src/budget.rs
   `matches 1-20 of 137 in 5 of 23 files`. With `--json` these are
   `total_matches`, `total_files` and `remaining_matches`. Files that could not be
   read are named at the end, and the total is then `at least` that number.
+- `-l` and `-c` list files in path order up to the character budget; the limit of 20
+  is for matching lines only. They leave out files without a match, count lines and
+  not every match in a line, and name the file even if there is only one. `-c` wins
+  over `-l`. With `--json`, both give the count of each file.
+- `-g` takes globs as ripgrep does: `'*.{ts,tsx}'` on every level, `'src/**/*.rs'` by
+  path, `'!tests'` to leave something out. It can be repeated, and the last glob that
+  matches a file decides. Quote it, or the shell may expand it. In three ways it
+  differs from ripgrep: it never brings back ignored or hidden files, a glob with a `/`
+  holds from the `PATH` that is searched as well as from the current directory, and
+  `src` or `src/` stands for all files in that directory. If nothing is found, a hint
+  says how much there is without `-g`. Files given as `PATH` are searched regardless.
 - A match and its context are shown together or not at all. Only the first match
   of an output gives up context if the budget is too small for it.
 - `-W` prints a function once, with all of its matches marked. If it has more than
@@ -424,7 +459,7 @@ src/budget.rs
   symbolic links are not followed. A file given as `PATH` is always searched.
   Ignore rules hold outside of Git repositories as well.
 - In Git Bash on Windows, a pattern that starts with `/` is turned into a Windows
-  path before `ard` sees it. Write `[/]api` for `/api`.
+  path before `ard` sees it. Write `[/]api` for `/api`, and `-g ./src` for `-g /src`.
 
 ## Changes
 
