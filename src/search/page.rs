@@ -9,16 +9,15 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::enclosing::{self, Owner, Part, Source};
+use super::tally::{Found, Tally};
 use super::{Query, scan};
 use crate::budget::{Budget, elide_middle};
 use crate::config::{Config, Overrides};
 use crate::encoding::TextEncoding;
 use crate::model::Envelope;
-use crate::reader::{GAP, line_prefix, line_range, on_one_line, plural, truncation_note};
+use crate::reader::{GAP, line_prefix, line_range, plural, truncation_note};
 use crate::resume::{Resume, command_line, json_args, shell_word};
 
-/// Header and hints share 500 characters, not counting commands.
-const MAX_NOTE_PATH: usize = 100;
 /// For the name of a function that is not shown whole.
 const MAX_LABEL: usize = 200;
 
@@ -81,7 +80,7 @@ pub struct SearchResult {
     lost_context: Option<(PathBuf, Resume)>,
     /// Lines of which a part is not shown.
     cut: Vec<(PathBuf, Resume)>,
-    first_unreadable: Option<String>,
+    unreadable_note: Option<String>,
 }
 
 /// The matches to print, taken in one by one.
@@ -92,15 +91,12 @@ pub(super) struct Page {
     result: SearchResult,
     /// A match did not fit, so none after it is shown.
     is_full: bool,
-    files_listed: usize,
+    tally: Tally,
 }
 
 impl Page {
     pub fn new(query: &Query, config: &Config) -> Self {
-        let paths = query.roots().into_iter();
-        let paths: Vec<String> = paths
-            .map(|path| path.to_string_lossy().into_owned())
-            .collect();
+        let paths = query.path_names();
         Self {
             query: query.clone(),
             budget: Budget::new(config),
@@ -123,10 +119,10 @@ impl Page {
                 query: query.clone(),
                 lost_context: None,
                 cut: Vec::new(),
-                first_unreadable: None,
+                unreadable_note: None,
             },
             is_full: false,
-            files_listed: 0,
+            tally: Tally::default(),
         }
     }
 
@@ -134,94 +130,15 @@ impl Page {
         self.result.data.matches > 0
     }
 
-    /// Matches taken in, shown or not.
-    pub fn total_matches(&self) -> usize {
-        self.result.data.total_matches
-    }
-
-    pub fn is_full(&self) -> bool {
-        self.is_full
-    }
-
-    pub fn files_listed(&self) -> usize {
-        self.files_listed
-    }
-
-    pub fn add_files_listed(&mut self, count: usize) {
-        self.files_listed += count;
-    }
-
-    /// `message` starts with the path.
-    pub fn note_unreadable(&mut self, message: String) {
-        self.result.data.unreadable += 1;
-        let short = message.strip_prefix("./").map(str::to_owned);
-        let message = short.unwrap_or(message);
-        self.result.first_unreadable.get_or_insert(message);
-    }
-
-    pub fn unreadable_note(&self) -> Option<String> {
-        self.result.unreadable_note()
-    }
-
     pub fn finish(mut self) -> SearchResult {
+        self.result.unreadable_note = self.tally.unreadable_note();
         let data = &mut self.result.data;
+        data.unreadable = self.tally.unreadable;
+        data.total_matches = self.tally.matches;
+        data.total_files = self.tally.files;
         data.remaining_matches = data.total_matches - self.query.skip - data.matches;
         data.more = data.remaining_matches > 0;
         self.result
-    }
-
-    /// Takes in the next file with its number of matches. `lines` may end after
-    /// the first match that is not shown any more.
-    pub fn take(
-        &mut self,
-        path: &Path,
-        encoding: &TextEncoding,
-        lines: Vec<scan::Line>,
-        matches: usize,
-    ) {
-        let mut seen = self.result.data.total_matches;
-        self.result.data.total_matches += matches;
-        self.result.data.total_files += usize::from(matches > 0);
-        if self.is_full {
-            return;
-        }
-        if self.query.whole {
-            self.take_whole(path, encoding, lines, seen);
-            return;
-        }
-        let mut file = None;
-        // Lines before this index are done with.
-        let mut from = 0;
-        let hits = (0..lines.len()).filter(|index| lines[*index].hit.is_some());
-        let mut hits = hits.peekable();
-        while let Some(hit) = hits.next() {
-            seen += 1;
-            if seen <= self.query.skip {
-                from = hit + 1;
-                continue;
-            }
-            if self.result.data.matches == self.config.max_matches.get() {
-                self.is_full = true;
-                return;
-            }
-            // Context ends where another match begins.
-            let first = lines[hit].n.saturating_sub(self.query.context);
-            let last = lines[hit].n.saturating_add(self.query.context);
-            while lines[from].n < first {
-                from += 1;
-            }
-            let mut to = hit + 1;
-            while to < hits.peek().copied().unwrap_or(lines.len()) && lines[to].n <= last {
-                to += 1;
-            }
-            let index = *file.get_or_insert_with(|| self.add_file(path, encoding));
-            if !self.show(path, index, &lines[from..to], hit - from, None) {
-                self.stop_in(index);
-                return;
-            }
-            self.result.data.matches += 1;
-            from = to;
-        }
     }
 
     /// Ends the output. A file of which nothing was shown is not mentioned.
@@ -447,6 +364,82 @@ impl Page {
     }
 }
 
+impl Found for Page {
+    fn tally(&mut self) -> &mut Tally {
+        &mut self.tally
+    }
+
+    fn wanted(&self) -> usize {
+        // Context of the last match that is shown ends where the next one begins.
+        let shown = self
+            .query
+            .skip
+            .saturating_add(self.config.max_matches.get());
+        let more = if self.query.whole {
+            // The last function shown may hold more matches.
+            crate::blocks::LONG
+        } else {
+            0
+        };
+        shown.saturating_add(more).saturating_add(1)
+    }
+
+    fn is_full(&self) -> bool {
+        self.is_full
+    }
+
+    fn take(
+        &mut self,
+        path: &Path,
+        encoding: &TextEncoding,
+        lines: Vec<scan::Line>,
+        matches: usize,
+    ) {
+        let mut seen = self.tally.matches;
+        self.tally.add(matches);
+        if self.is_full {
+            return;
+        }
+        if self.query.whole {
+            self.take_whole(path, encoding, lines, seen);
+            return;
+        }
+        let mut file = None;
+        // Lines before this index are done with.
+        let mut from = 0;
+        let hits = (0..lines.len()).filter(|index| lines[*index].hit.is_some());
+        let mut hits = hits.peekable();
+        while let Some(hit) = hits.next() {
+            seen += 1;
+            if seen <= self.query.skip {
+                from = hit + 1;
+                continue;
+            }
+            if self.result.data.matches == self.config.max_matches.get() {
+                self.is_full = true;
+                return;
+            }
+            // Context ends where another match begins.
+            let first = lines[hit].n.saturating_sub(self.query.context);
+            let last = lines[hit].n.saturating_add(self.query.context);
+            while lines[from].n < first {
+                from += 1;
+            }
+            let mut to = hit + 1;
+            while to < hits.peek().copied().unwrap_or(lines.len()) && lines[to].n <= last {
+                to += 1;
+            }
+            let index = *file.get_or_insert_with(|| self.add_file(path, encoding));
+            if !self.show(path, index, &lines[from..to], hit - from, None) {
+                self.stop_in(index);
+                return;
+            }
+            self.result.data.matches += 1;
+            from = to;
+        }
+    }
+}
+
 /// The number of a line. `:` marks a match, as in the output of grep.
 fn number(n: usize, is_match: bool) -> String {
     line_prefix(n, if is_match { ":" } else { "" })
@@ -493,7 +486,7 @@ impl fmt::Display for Line {
 }
 
 /// Every shell on Windows takes `/`, but Git Bash drops `\` outside of quotes.
-fn with_slashes(path: &Path) -> PathBuf {
+pub(super) fn with_slashes(path: &Path) -> PathBuf {
     match path.to_str() {
         Some(text) if cfg!(windows) && !text.starts_with(r"\\") => text.replace('\\', "/").into(),
         _ => path.to_owned(),
@@ -502,7 +495,7 @@ fn with_slashes(path: &Path) -> PathBuf {
 
 /// A path as it is, unless it would break the line or cannot be printed.
 /// Then it is written the way a shell takes it.
-fn label(path: &Path) -> String {
+pub(super) fn label(path: &Path) -> String {
     match path.to_str() {
         Some(text) if !text.contains(char::is_control) => text.to_owned(),
         _ => shell_word(path.as_os_str()),
@@ -518,15 +511,6 @@ impl SearchResult {
             ..self.query.clone()
         };
         next.args(limits)
-    }
-
-    fn unreadable_note(&self) -> Option<String> {
-        let first = on_one_line(self.first_unreadable.as_ref()?);
-        let first = elide_middle(&first, MAX_NOTE_PATH);
-        Some(match self.data.unreadable {
-            1 => format!("this could not be read: {first}"),
-            count => format!("{count} files or directories could not be read, first: {first}"),
-        })
     }
 
     /// Text output: header, matches by file, then commands for what is left.
@@ -618,7 +602,7 @@ impl SearchResult {
             let others = plural(self.cut.len() - 1, "more line");
             let _ = writeln!(out, "also cut: {others}");
         }
-        if let Some(note) = self.unreadable_note() {
+        if let Some(note) = &self.unreadable_note {
             let _ = writeln!(out, "{note}");
         }
     }
