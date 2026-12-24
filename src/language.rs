@@ -23,6 +23,7 @@ pub enum Language {
     Ruby,
     Kotlin,
     Swift,
+    Shell,
     Json,
     Yaml,
     Toml,
@@ -32,7 +33,7 @@ pub enum Language {
 }
 
 impl Language {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Rust,
         Self::Python,
         Self::TypeScript,
@@ -46,6 +47,7 @@ impl Language {
         Self::Ruby,
         Self::Kotlin,
         Self::Swift,
+        Self::Shell,
         Self::Json,
         Self::Yaml,
         Self::Toml,
@@ -64,6 +66,8 @@ impl Language {
             "composer.lock" | "Pipfile.lock" | "deno.lock" | "flake.lock" => {
                 return Some(Self::Json);
             }
+            ".bashrc" | ".bash_profile" | ".bash_aliases" | ".profile" | ".zshrc" | ".zshenv"
+            | ".zprofile" => return Some(Self::Shell),
             _ => {}
         }
         let extension = path.extension()?.to_str()?.to_ascii_lowercase();
@@ -82,6 +86,7 @@ impl Language {
             "rb" | "rake" | "gemspec" | "ru" => Self::Ruby,
             "kt" | "kts" => Self::Kotlin,
             "swift" => Self::Swift,
+            "sh" | "bash" | "zsh" | "ksh" => Self::Shell,
             "json" | "jsonc" | "json5" | "jsonl" | "ndjson" | "geojson" | "webmanifest" => {
                 Self::Json
             }
@@ -90,6 +95,25 @@ impl Language {
             // `.mdc` holds the rules of Cursor.
             "md" | "markdown" | "mdown" | "mkd" | "mdc" => Self::Markdown,
             "mdx" => Self::Mdx,
+            _ => return None,
+        })
+    }
+
+    /// The language of a script that starts with this line, such as
+    /// `#!/usr/bin/env bash`.
+    pub fn of_script(line: &str) -> Option<Self> {
+        let mut words = line.strip_prefix("#!")?.split_whitespace();
+        let name = |word: &str| word.rsplit('/').next().unwrap_or_default().to_owned();
+        let mut program = name(words.next()?);
+        if program == "env" {
+            program = name(words.find(|word| !word.starts_with('-'))?);
+        }
+        let program = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+        Some(match program {
+            "sh" | "bash" | "dash" | "ksh" | "zsh" => Self::Shell,
+            "python" => Self::Python,
+            "ruby" => Self::Ruby,
+            "node" => Self::JavaScript,
             _ => return None,
         })
     }
@@ -168,6 +192,7 @@ impl Language {
             Self::Ruby => "ruby",
             Self::Kotlin => "kotlin",
             Self::Swift => "swift",
+            Self::Shell => "shell",
             Self::Json => "json",
             Self::Yaml => "yaml",
             Self::Toml => "toml",
@@ -252,6 +277,7 @@ impl Language {
             Self::Ruby => definition!("ruby", tree_sitter_ruby::LANGUAGE, "ruby"),
             Self::Kotlin => definition!("kotlin", tree_sitter_kotlin::LANGUAGE, "kotlin"),
             Self::Swift => definition!("swift", tree_sitter_swift::LANGUAGE, "swift"),
+            Self::Shell => definition!("shell", tree_sitter_bash::LANGUAGE, "shell"),
             Self::Json | Self::Yaml | Self::Toml => None,
             Self::Markdown | Self::Mdx => None,
         }
@@ -262,7 +288,7 @@ impl Language {
     pub fn plain_comments_document(self) -> bool {
         matches!(
             self,
-            Self::Python | Self::Go | Self::C | Self::Cpp | Self::Ruby
+            Self::Python | Self::Go | Self::C | Self::Cpp | Self::Ruby | Self::Shell
         )
     }
 }

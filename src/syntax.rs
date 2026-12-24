@@ -25,6 +25,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
+use std::io::{Read, Seek};
 use std::ops::Range;
 use std::path::Path;
 
@@ -39,7 +40,7 @@ use crate::language::Language;
 use crate::model::{Error, ErrorCode};
 use crate::query::Query;
 use crate::reader::{binary, cannot_read, open};
-use crate::swift;
+use crate::{shell, swift};
 
 /// Larger files are refused: a syntax tree takes many times their size.
 pub const MAX_BYTES: u64 = 10 * 1024 * 1024;
@@ -224,7 +225,10 @@ pub fn parse(path: &Path) -> Result<Outline, Error> {
     let Some(encoding) = encoding::sniff(&mut file).map_err(failed)? else {
         return Err(binary(path));
     };
-    let language = Language::supported(path)?;
+    let language = match Language::supported(path) {
+        Ok(language) => language,
+        Err(error) => script_language(&mut file).map_err(failed)?.ok_or(error)?,
+    };
     if file.metadata().map_err(failed)?.len() > MAX_BYTES {
         return Err(too_large(path));
     }
@@ -245,6 +249,17 @@ pub fn parse(path: &Path) -> Result<Outline, Error> {
         symbols,
         tree,
     })
+}
+
+/// Judges by the interpreter that the first line names.
+fn script_language(file: &mut File) -> std::io::Result<Option<Language>> {
+    let mut start = Vec::new();
+    file.rewind()?;
+    file.by_ref().take(200).read_to_end(&mut start)?;
+    file.rewind()?;
+    let line = String::from_utf8_lossy(&start);
+    let line = line.lines().next().unwrap_or_default();
+    Ok(Language::of_script(line).filter(|language| language.is_included()))
 }
 
 /// What was found in text that is not on disk, such as the old version of a
@@ -412,12 +427,33 @@ impl<'a> Finder<'a> {
             accessors: Vec::new(),
         };
         let mut found = finder.search(query, tree);
+        if language == Language::Shell && tree.root_node().has_error() {
+            let functions = shell::functions(text).into_iter();
+            found.extend(functions.map(|function| Found {
+                kind: Kind::Function,
+                pattern: usize::MAX,
+                key: function.name.start,
+                name: text[function.name].to_owned(),
+                scope: String::new(),
+                node: usize::MAX,
+                range: function.range,
+                body: Some(function.body),
+                is_member: false,
+                is_field: false,
+                is_file_scoped: false,
+            }));
+        }
         finder.above.sort_by_key(|extra| extra.range.end);
         finder.hidden.sort_by_key(|range| range.start);
         // One entry per name; then outer symbols before inner ones.
         found.sort_by_key(|symbol| (symbol.key, symbol.pattern));
         found.dedup_by_key(|symbol| symbol.key);
         finder.complete_properties(&mut found);
+        if language == Language::Shell {
+            // A variable is listed where it is first set.
+            let mut known = HashSet::new();
+            found.retain(|symbol| !symbol.kind.is_value() || known.insert(symbol.name.clone()));
+        }
         found.sort_by_key(|symbol| (symbol.range.start, usize::MAX - symbol.range.end));
         let symbols = finder.nest(found);
         finder.with_blocks(tree, symbols)

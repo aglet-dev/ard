@@ -83,7 +83,8 @@ pub(super) fn value(text: &str, at: usize, dialect: Dialect, builder: &mut Build
                 let is_in_map = closing.last() == Some(&b'}');
                 let end = if dialect == Dialect::Toml && is_in_map && key.is_none() {
                     let end = key_end(bytes, at, b'=');
-                    at + text[at..end].trim_end().len().max(1)
+                    let key = text[at..end].trim_end_matches([' ', '\t', '\r']);
+                    at + key.len().max(1)
                 } else {
                     scalar(bytes, at, dialect, !closing.is_empty())
                 };

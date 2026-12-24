@@ -194,6 +194,10 @@ pub(crate) fn entries<'a>(
             Kind::Section if on_their_own => format!("section {name} | "),
             Kind::Section => String::new(),
             kind if kind.is_data() && !on_their_own => format!("{:indent$}", ""),
+            // Of a variable in Shell, no more than the name is shown.
+            Kind::Variable if symbol.signature == symbol.name => {
+                format!("{:indent$}variable ", "")
+            }
             kind if symbol.signature.is_empty() => format!("{} {name}", kind.name()),
             kind => format!("{:indent$}{} {name} | ", "", kind.name()),
         };

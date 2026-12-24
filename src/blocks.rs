@@ -95,7 +95,8 @@ fn form(node: Node) -> Option<Form> {
         | "lambda_expression"
         | "lambda_literal"
         | "object_literal" => Form::Closure,
-        "match_arm"
+        "case_item"
+        | "match_arm"
         | "switch_block_statement_group"
         | "switch_entry"
         | "switch_rule"

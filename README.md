@@ -379,15 +379,68 @@ README.md | 528 lines | 13 sections
 Read one with `ard read README.md:111-127`, or with
 `ard symbol README.md 'Without line numbers'`.
 
+### JSON, YAML and TOML
+
+Of a file with data, the outline gives the keys, how many there are, and where:
+
+```console
+$ ard outline ci.yml
+ci.yml | 21 lines | 8 parts
+1-2	name, on
+4-21	jobs | 2 keys
+6-15	  build | 3 keys: runs-on, env, steps
+10-15	    steps | 2 items
+11	      [0] actions/checkout@v4 | 1 key: uses
+12-15	      [1] Test all | 2 keys: name, run
+17-21	  release | 2 keys: runs-on, steps
+19-21	    steps | 1 item with name, run: Publish
+```
+
+`ard symbol` reads one part by its path or the end of it, so nobody has to count
+lines or brackets:
+
+```console
+$ ard symbol ci.yml build.steps[1].run
+ci.yml:13-15 | key jobs::build::steps[1]::run
+13	        run: |
+14	          cargo test
+15	          cargo clippy
+```
+
+- Values are not shown in an outline, as they can be secrets. The exception is what
+  an item of a list is called by: its `name`, `title`, `id`, `uses` or `kind`.
+- An outline is much shorter than the file. In a large one, small parts are only named
+  by what is around them, and a long list is one line: `package | 112 items with name,
+  version, source, checksum, dependencies: adler2, aho-corasick, …`. `ard symbol` finds
+  every key, listed or not.
+- An item goes by its number from 0 or by what it is called: `package[3]`,
+  `ard symbol Cargo.lock serde.version`, `ard symbol ci.yml 'Test all'`. A key with
+  slashes goes by its end as well: `ard symbol package-lock.json lodash`.
+- Paths can be written as in `jq` and JSONPath, too: `.jobs.build`, `$.jobs.build`,
+  `.scripts["build:prod"]`. A whole path wins over the end of a longer one.
+- If a line is longer than the line limit, as in minified JSON, only the part itself is
+  printed, and the first line gives its columns.
+- YAML files with several documents and JSON Lines are lists: `[1]::spec`.
+- Comments in JSON, templates such as those of Helm in YAML, and files with errors are
+  read as far as they can be.
+- Keys are only looked for in a file that is named. In directories, `ard symbol` and
+  `ard outline` leave them out, and `ard diff` treats these files as text.
+
 ### Details
 
 - Languages: Rust, Python, TypeScript, TSX, JavaScript, JSX, Go, C, C++, Java, C#,
-  Ruby, Kotlin and Swift, and Markdown (`.md`, `.mdx` and `.mdc`, among others),
-  recognized by the file extension. Any other file is an
+  Ruby, Kotlin, Swift and Shell (`.sh`, `.bash`, `.zsh`, `.ksh`), Markdown (`.md`,
+  `.mdx` and `.mdc`, among others), JSON (also `.jsonc`, `.json5` and `.jsonl`), YAML
+  and TOML, recognized by the file extension, and lock files such as `Cargo.lock` by
+  their names. A script without an extension goes by its first line, `#!/bin/bash`, if
+  it is given as a file. Any other file is an
   `unsupported_language` error, and can be read with `ard read`.
 - A symbol starts with the decorators, attributes and doc comments directly
-  above it. In Go, C, C++, Python and Ruby, that is any comment directly above.
+  above it. In Go, C, C++, Python, Ruby and Shell, that is any comment directly above.
 - Fields, enum members, imports and local variables are not listed.
+- In Shell, variables that are set outside of functions are listed by name only, and
+  once. The grammar is that of Bash, so in Zsh scripts more lines can be reported as
+  not parsed; functions are still found.
 - In Kotlin and Swift, a property counts as a field if it only stores a value that
   fits on one line. Listed are those with a getter, a computed value or observers,
   with a closure or several lines as their value, and those that a protocol, an

@@ -25,7 +25,7 @@ const LINE_BYTES: usize = 80;
 /// That is a share of the lines in long files.
 const MIN_LINES: usize = 3;
 const MIN_SHARE: usize = 120;
-/// A text without parts is listed from this many lines on.
+/// A text, or a list of plain values, is listed from this many lines on.
 const MIN_TEXT_LINES: usize = 5;
 /// The items of longer lists are described together. They can be read by name.
 const MAX_ITEMS: usize = 30;
@@ -135,6 +135,10 @@ impl Parts {
     fn step(&self, index: usize, text: &str) -> String {
         self.key(index, text)
             .unwrap_or_else(|| format!("[{}]", self.positions[index]))
+    }
+
+    fn depth(&self, index: usize) -> usize {
+        std::iter::successors(self.node(index).parent, |index| self.node(*index).parent).count()
     }
 
     /// `jobs::build::steps[3]`.
@@ -264,6 +268,15 @@ impl Parts {
         let node = self.node(index);
         let min = match node.shape {
             Shape::Value => min.max(MIN_TEXT_LINES),
+            // A list of plain values.
+            Shape::List
+                if self
+                    .tree
+                    .children(Some(index))
+                    .all(|item| self.node(item).shape == Shape::Value) =>
+            {
+                min.max(MIN_TEXT_LINES)
+            }
             _ => min,
         };
         let weight = match node.shape {
@@ -500,25 +513,28 @@ impl Parts {
     }
 
     /// The parts that a name means: one with exactly this path, else those
-    /// whose path ends with it, else items with this label, and at last without
-    /// regard to case. Their signature ranges hold all of them.
+    /// whose path ends with it, else items with this label and keys such as
+    /// `node_modules/lodash` by their ends, and at last without regard to case. Their signature ranges hold all of them.
     pub fn find(&self, text: &str, name: &str) -> Vec<Symbol> {
         let query = Query::new(name);
         if query.path.is_empty() {
             return Vec::new();
         }
-        let mut best = usize::MAX;
-        let mut found = Vec::new();
-        for index in 0..self.tree.nodes.len() {
-            let Some(rank) = self.rank(index, &query, text).filter(|rank| *rank <= best) else {
-                continue;
-            };
-            if rank < best {
-                best = rank;
-                found.clear();
-            }
-            found.push(index);
-        }
+        let all = 0..self.tree.nodes.len();
+        let ranked = all.filter_map(|index| Some((self.rank(index, &query, text)?, index)));
+        let mut ranked: Vec<(usize, usize)> = ranked.collect();
+        let best = ranked.iter().map(|(rank, _)| *rank).min();
+        let is_value = |index: usize| self.node(index).shape == Shape::Value;
+        let at_best = ranked.iter().filter(|(rank, _)| Some(*rank) == best);
+        let at_best: Vec<usize> = at_best.map(|(_, index)| *index).collect();
+        // In a lock file, a package is also a key in those that need it.
+        let is_told = matches!(at_best[..], [one] if !is_value(one));
+        let is_open = best == Some(1) && !is_told;
+        ranked.retain(|(rank, index)| {
+            Some(*rank) == best || (is_open && *rank == 2 && !is_value(*index))
+        });
+        let mut found: Vec<usize> = ranked.into_iter().map(|(_, index)| index).collect();
+        found.sort_by_key(|index| (is_value(*index), self.depth(*index)));
         let matches = found.into_iter().map(|index| {
             let node = self.node(index);
             let mut signature = match node.shape {
@@ -540,7 +556,10 @@ impl Parts {
         let key = self.key(index, text);
         // Most parts are ruled out by their last step.
         if let Some(key) = &key {
-            let is_end = query.lower.ends_with(&normal(key).to_lowercase());
+            let key = normal(key).to_lowercase();
+            let is_end = query
+                .lower
+                .ends_with(key.rsplit('/').next().unwrap_or_default());
             if !is_end {
                 return None;
             }
@@ -579,6 +598,15 @@ impl Parts {
             if let Some(before) = rest.strip_suffix(step.as_str()) {
                 rest = before;
                 needs_dot = !self.node(index).key.is_empty();
+            } else if !self.node(index).key.is_empty() {
+                // `node_modules/@babel/core` goes by `@babel/core` and `core`.
+                let mut ends = step.match_indices('/').map(|(at, _)| &step[at + 1..]);
+                rest = ends.find_map(|end| {
+                    let before = rest.strip_suffix(end).filter(|_| !end.is_empty())?;
+                    (before.is_empty() || before.ends_with('.')).then_some(before)
+                })?;
+                by_label = true;
+                needs_dot = true;
             } else {
                 let label = normal(&self.label(index, text)?);
                 let short = label.rsplit(' ').next().unwrap_or_default();
@@ -619,7 +647,7 @@ impl Parts {
 struct Fit {
     /// From the outermost part on.
     is_whole: bool,
-    /// An item was named by a value in it.
+    /// An item was named by a value in it, or a path by its end.
     by_label: bool,
 }
 

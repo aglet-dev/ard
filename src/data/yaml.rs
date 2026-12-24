@@ -117,8 +117,10 @@ impl Scanner<'_> {
         // Text over several lines is indented at least this much.
         let around = self.levels.last();
         let mut min_indent = around.map_or(0, |level| level.column + 1);
+        // Found once: a line can hold any number of marks.
+        let line = line_end(self.bytes, at);
         loop {
-            let rest = &self.text[at..line_end(self.bytes, at)];
+            let rest = &self.text[at..line];
             if is_item(self.bytes, at) {
                 self.enter(at, column, true);
                 self.builder.open(at..at, at, at + 1, Shape::Value);
@@ -126,7 +128,7 @@ impl Scanner<'_> {
                 let after = rest[1..].trim_start_matches([' ', '\t']);
                 let skipped = rest.len() - after.len();
                 if after.trim_end().is_empty() || after.starts_with('#') {
-                    return line_end(self.bytes, at);
+                    return line;
                 }
                 min_indent = column + 1;
                 at += skipped;
@@ -143,7 +145,7 @@ impl Scanner<'_> {
                     // Neither a key nor an item, where only these can be.
                     self.builder.error(at);
                     self.end = at + rest.trim_end().len();
-                    return line_end(self.bytes, at);
+                    return line;
                 }
                 return self.value(at, min_indent);
             };
@@ -300,7 +302,7 @@ fn key(text: &str, at: usize) -> Option<(Range<usize>, usize)> {
             if colon >= line {
                 return None;
             }
-            if text[colon..line].starts_with("{{") {
+            if bytes[colon..line].starts_with(b"{{") {
                 // A colon in a template does not end the key.
                 colon += text[colon..line].find("}}")? + 2;
                 continue;
