@@ -47,6 +47,26 @@ fn reading_200_lines_of_a_1_mb_file_takes_less_than_15_ms() {
 
 #[test]
 #[ignore = "measures time"]
+fn a_log_of_10_mb_takes_less_than_300_ms() {
+    let dir = directory("performance_log");
+    let mut log = String::new();
+    for n in 0.. {
+        log += &format!("test parser::case_{n} ... ok\n   Compiling demo-{n} v0.1.{n} (/w/demo)\n");
+        if n % 1000 == 0 {
+            log += "error[E0308]: mismatched types\n --> src/a.rs:1:2\n\n";
+        }
+        if log.len() > 10_000_000 {
+            break;
+        }
+    }
+    std::fs::write(dir.join("a.log"), log).unwrap();
+    let time = p95(&dir, &["a.log", "--log"]);
+    println!("p95 of 100 runs: log of 10 MB {time:.2?}");
+    assert!(time < Duration::from_millis(300), "{time:?}");
+}
+
+#[test]
+#[ignore = "measures time"]
 fn an_outline_of_5000_lines_takes_about_30_ms() {
     let dir = directory("performance_outline");
     let samples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/samples");

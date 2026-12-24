@@ -38,6 +38,9 @@ fn help_tells_an_agent_which_command_to_use() {
         "add -N to 'read' or 'symbol'",
         "marked 'block'",
         "'next:'",
+        "COMMAND 2>&1 | ard",
+        "ard read FILE --log",
+        "set -o pipefail",
         "Exit codes: 0",
     ] {
         assert!(guide.contains(part), "{part}");
@@ -132,7 +135,7 @@ fn planned_commands_fail_and_say_so() {
 
 #[test]
 fn a_file_without_a_command_means_read() {
-    let cases: [(&[&str], &str, &str); 7] = [
+    let cases: [(&[&str], &str, &str); 6] = [
         (&["a.rs", "-s", "10", "-e", "20", "--json"], "read", "io"),
         (&["--max-chars", "50", "--json", "a.rs"], "read", "io"),
         // A command name wins; `./` reaches the file.
@@ -149,7 +152,6 @@ fn a_file_without_a_command_means_read() {
             "read",
             "io",
         ),
-        (&["--json", "-"], "read", "usage"),
     ];
     for (args, command, code) in cases {
         let json = json_error(&ard(args).output().unwrap(), code);

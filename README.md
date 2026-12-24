@@ -168,6 +168,72 @@ src/lib.rs:1-3 of 21
   `-- lines 80-95` starts each one after it.
 - PowerShell splits arguments at commas, so `'a.rs:10-40,80-95'` needs quotes there.
 
+## Output of commands and logs
+
+Tests and builds can print far more than an agent should read, and `| tail` or
+`| grep error` lose the error or what belongs to it. Pipe the output to `ard`
+instead:
+
+```console
+$ make -k 2>&1 | ard
+stdin: 84 of 911 lines | 2 error lines recognised, all shown | exit code is ard's, not the command's, unless pipefail is set
+gcc -Wall -Wextra -c f0.c -o f0.o
+...
+[ard: lines 22-240 left out]
+f20.c: In function 'g':
+f20.c:4:21: error: 'undeclared_thing' undeclared (first use in this function)
+    4 | int g(void){ return undeclared_thing; }
+      |                     ^~~~~~~~~~~~~~~~
+...
+make: Target 'all' not remade because of errors.
+to read the rest: COMMAND > FILE 2>&1; echo "exit code $?"; ard read FILE --log
+```
+
+Output that fits the budget is printed whole, below one line that says so. Of
+longer output, `ard` shows the start, the end and the lines that look like errors,
+with the lines that belong to them. That takes about half of the budget, or more if
+there are many errors. `ard read FILE --log` does the same for a saved log. There,
+lines have numbers, `:` marks the errors, and `next:` reads what was left out.
+
+**The exit code.** The shell reports that of the last command of a pipe, which is
+`ard`, so a failed test run looks like a success. The first line reminds of that.
+Either let the shell pass the code on, in bash and zsh:
+
+```sh
+set -o pipefail
+cargo test 2>&1 | ard
+```
+
+or save the output, which works in every shell and keeps what `ard` leaves out:
+
+```sh
+cargo test > out.log 2>&1; echo "exit code $?"; ard read out.log --log
+```
+
+**What is left out.** `ard` keeps no copy, so the rest of a pipe is gone. A line such
+as `[ard: lines 19-400 left out: 2 errors, 5 possible]` stands wherever something is
+missing. `errors` have a form that compilers, test runners, package managers, loggers
+or CI services use for errors. `possible` ones only hold a word such as `failed`.
+
+- **An error can be missed**, since there is no common form for them. That none was
+  recognised never proves success, and the first line says so. A line can also be
+  taken for an error without being one.
+- If there are more errors than fit, those that say something new come first, taken
+  from the start and the end of the log in turn. The count includes all of them.
+- Warnings are not looked for.
+- Colours and other escape sequences are removed. Of text that a carriage return
+  overwrites, such as a progress bar, the last state is shown, and an error in any
+  state. Equal lines in a row are shown once, with their number.
+- The times that GitHub Actions puts before every line are left out.
+- Of a line over 64 KB, only this much is searched for errors.
+- Input is read to its end, so the command is never stopped by `ard`. For one that
+  does not end, use `timeout 60 COMMAND 2>&1 | ard`. On Linux and macOS, `ard` still
+  prints what it has read if it is told to stop itself, though not if it is killed.
+- `ard` alone prints its help unless a pipe or a file is its standard input. `ard -`
+  always reads standard input. If a program leaves a pipe open there and writes
+  nothing, `ard` waits for it.
+- With `--json`, `path` is `null` for a pipe, and `left_out` lists the missing lines.
+
 ## Outlines and symbols
 
 `ard outline` lists what a source file defines, with first and last line:

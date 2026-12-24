@@ -55,7 +55,7 @@ impl Place {
     }
 
     /// The argument that `parse` takes.
-    fn to_arg(&self) -> OsString {
+    pub(crate) fn to_arg(&self) -> OsString {
         let mut arg = operand(&self.path);
         for (index, span) in self.spans.iter().enumerate() {
             arg.push(if index == 0 { ":" } else { "," });

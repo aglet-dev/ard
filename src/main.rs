@@ -1,7 +1,7 @@
 mod shim_calls;
 
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::mem::ManuallyDrop;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -9,6 +9,7 @@ use std::process::exit;
 
 use ard::config::{self, Config, OnInvalid, Overrides};
 use ard::diff;
+use ard::digest;
 use ard::model::{Envelope, Error, ErrorCode, ExitCode};
 use ard::outline;
 use ard::places::{self, Place};
@@ -54,7 +55,9 @@ const PLANNED: [&str; 3] = ["batch", "pack", "mcp"];
           ard symbol FILE NAME       get one function or type whole, by its name\n  \
           ard read FILE -s 40 -e 80  read other lines, or files that are not source code\n  \
           ard read a.rs:10-40,80-95 b.rs c.rs:200-   read several places at once\n  \
-          ard diff                   see what changed in a git or jj repository\n\n\
+          ard diff                   see what changed in a git or jj repository\n  \
+          COMMAND 2>&1 | ard         see the start, the end and the errors of long output\n  \
+          ard read FILE --log        the same for a saved log\n\n\
         One command for several places is shorter than several commands. Use -W for a name\n\
         with few matches; if there may be many, search without it first.\n\n\
         Each line of code is printed as its number, a tab and the code. A mark after the\n\
@@ -66,6 +69,10 @@ const PLANNED: [&str; 3] = ["batch", "pack", "mcp"];
         Output that was cut short ends with 'next:' and the command that prints more. If\n\
         you need more, run that command as it stands instead of raising the limits. With\n\
         --json, 'next' is an argument array.\n\n\
+        After 'COMMAND | ard', the exit code is that of ard, not of COMMAND, unless bash\n\
+        or zsh ran 'set -o pipefail' before. What ard left out of a pipe is gone. If\n\
+        COMMAND is slow, save its output instead, which keeps both:\n  \
+          COMMAND > out.log 2>&1; echo \"exit code $?\"; ard read out.log --log\n\n\
         Exit codes: 0 success, even if cut short; 1 nothing found; 2 error; 3 several\n\
         symbols have the name: take a longer name from the list, or add '--line N'.\n\n\
         'ard <FILE>' is short for 'ard read <FILE>'. A command name wins over a file of\n\
@@ -101,7 +108,13 @@ enum Command {
         Output that does not fit the budget ends with the command that continues it.\n\
         Files that are not UTF-8 or UTF-16 with a byte order mark are decoded with a\n\
         guessed encoding, which the first line names. Invalid bytes in UTF-8 text are\n\
-        replaced by U+FFFD and counted in the first line. Binary files are refused.")]
+        replaced by U+FFFD and counted in the first line. Binary files are refused.\n\n\
+        With --log, and for 'COMMAND 2>&1 | ard' or 'ard -', a text that does not fit the\n\
+        budget is shown by its start, its end and the lines that look like errors, with\n\
+        what belongs to them. Lines such as '[ard: lines 19-400 left out: 2 errors]' stand\n\
+        for the rest. Errors are told by the forms that common tools use, so one can be\n\
+        missed: that none was recognised does not prove success. Warnings are not looked\n\
+        for. Colours, overwritten progress messages and repeated lines are left out.")]
     Read(ReadArgs),
 
     /// List the symbols of a source file
@@ -229,7 +242,8 @@ enum Command {
 
 #[derive(clap::Args)]
 struct ReadArgs {
-    /// Files, each with the lines to read if not all, as in a.rs:10-40,80-95
+    /// Files, each with the lines to read if not all, as in a.rs:10-40,80-95; or
+    /// '-' for output that is piped in
     #[arg(required = true, value_name = "FILE[:LINES]")]
     files: Vec<OsString>,
 
@@ -254,6 +268,10 @@ struct ReadArgs {
     /// Print the code only, without line numbers
     #[arg(short = 'N', long = "no-line-number")]
     no_line_numbers: bool,
+
+    /// Take the file as a log: print its start, its end and the errors in it
+    #[arg(long, conflicts_with_all = ["start", "end", "limit", "col"])]
+    log: bool,
 }
 
 #[derive(clap::Args)]
@@ -371,12 +389,6 @@ impl ReadArgs {
     }
 
     fn places(&self) -> Result<Vec<Place>, Error> {
-        if self.files.iter().any(|file| file == "-") {
-            return Err(Error::new(
-                ErrorCode::Usage,
-                "standard input cannot be read; use './-' for a file called '-'",
-            ));
-        }
         let mut places: Vec<Place> = self.files.iter().map(|arg| Place::parse(arg)).collect();
         if self.start.or(self.end).or(self.limit).is_none() {
             return Ok(places);
@@ -454,6 +466,7 @@ fn main() -> std::process::ExitCode {
         },
         Err(failure) => report_failure(failure, json),
     };
+    digest::stdin::honour_signal();
     code.into()
 }
 
@@ -479,6 +492,9 @@ fn run(cli: &Cli, name: Option<&'static str>) -> Result<Output, Failure> {
 
 fn print_places(cli: &Cli, args: &ReadArgs) -> Result<Output, Error> {
     let (config, limits) = (cli.config()?, cli.limits());
+    if args.log || args.files.iter().any(|file| file == "-") {
+        return print_log(cli, args, &config, &limits);
+    }
     let places = args.places()?;
     if let [place] = &places[..]
         && place.spans.len() <= 1
@@ -518,6 +534,39 @@ fn print_places(cli: &Cli, args: &ReadArgs) -> Result<Output, Error> {
             code,
         }
     })
+}
+
+/// Standard input is always read this way: a range of it could not be followed
+/// by the next one.
+fn print_log(
+    cli: &Cli,
+    args: &ReadArgs,
+    config: &Config,
+    limits: &Overrides,
+) -> Result<Output, Error> {
+    let usage = |message: &str| Err(Error::new(ErrorCode::Usage, message));
+    let [file] = &args.files[..] else {
+        return usage("a log is read by itself: give one file, or '-' for standard input");
+    };
+    let path = (file != "-").then_some(Path::new(file));
+    let digest = match path {
+        Some(path) => digest::read_file(path, config)?,
+        None if args.start.or(args.end).or(args.limit).is_some() => {
+            return usage(
+                "standard input is read once and as a whole; save the output to a file to read \
+                 parts of it",
+            );
+        }
+        None if io::stdin().is_terminal() => {
+            return usage("standard input is a terminal; use './-' for a file called '-'");
+        }
+        None => digest::read_stream(digest::stdin::Input::open(), config)?,
+    };
+    Ok(Output::from(if cli.json {
+        json_line(&digest.to_envelope(path, limits))
+    } else {
+        digest.to_text(path, limits).into()
+    }))
 }
 
 impl Cli {
@@ -718,6 +767,17 @@ fn name_command(args: &mut Vec<OsString>) -> CommandName {
             return CommandName::Mistyped(error);
         }
         args.insert(index, "read".into());
+        return CommandName::Known(Some("read"));
+    }
+    // `cargo test | ard`: no command and no file, but something to read.
+    let asks_about_ard = args[1..].iter().any(|arg| {
+        ["-h", "--help", "-V", "--version"]
+            .iter()
+            .any(|name| arg == name)
+    });
+    if !asks_about_ard && digest::stdin::is_fed() {
+        args.insert(1, "read".into());
+        args.push("-".into());
         return CommandName::Known(Some("read"));
     }
     CommandName::Known(None)
