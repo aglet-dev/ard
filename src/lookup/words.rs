@@ -119,10 +119,8 @@ pub fn search(names: &[Words], bytes: &[u8], language: Language) -> Option<Held>
 /// The words of a text that are similar to a name, with their ranks.
 pub fn similar<'a>(wanted: &Wanted, text: &'a str) -> Vec<(&'a str, usize)> {
     let mut seen = HashSet::new();
-    let is_apart = |byte: &u8| byte.is_ascii() && !byte.is_ascii_alphanumeric() && *byte != b'_';
-    let words = text.as_bytes().split(is_apart);
-    let words = words.filter_map(|word| std::str::from_utf8(word).ok());
-    let words = words.filter(|word| wanted.may_be_like(word) && seen.insert(*word));
+    let words = wanted.candidates(text).into_iter();
+    let words = words.filter(|word| seen.insert(*word));
     words
         .filter_map(|word| Some((word, wanted.rank(word)?)))
         .collect()

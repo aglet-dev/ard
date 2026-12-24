@@ -50,17 +50,30 @@ pub(crate) struct Wanted {
     letters: u64,
 }
 
-/// The set of characters in a word, without case. Those that are not ASCII
-/// count as one.
+/// Bits for the characters of a word, without case. All that are not ASCII
+/// share one. 0 for a character that stands between words.
+const LETTERS: [u64; 256] = {
+    let mut bits = [0; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        let bit = match byte as u8 {
+            letter @ (b'a'..=b'z' | b'A'..=b'Z') => letter.to_ascii_lowercase() - b'a',
+            digit @ b'0'..=b'9' => 26 + digit - b'0',
+            b'_' => 36,
+            0..=0x7F => 64,
+            _ => 37,
+        };
+        if bit < 64 {
+            bits[byte] = 1 << bit;
+        }
+        byte += 1;
+    }
+    bits
+};
+
 fn letters(word: &str) -> u64 {
-    let bit = |byte: u8| match byte {
-        b'a'..=b'z' => byte - b'a',
-        b'A'..=b'Z' => byte - b'A',
-        b'0'..=b'9' => 26 + byte - b'0',
-        b'_' => 36,
-        _ => 37,
-    };
-    word.bytes().fold(0, |set, byte| set | 1 << bit(byte))
+    word.bytes()
+        .fold(0, |set, byte| set | LETTERS[usize::from(byte)])
 }
 
 impl Wanted {
@@ -73,16 +86,35 @@ impl Wanted {
         }
     }
 
-    /// Whether it makes sense to ask for the rank of a word of a text. Spares
-    /// that for nearly all of them, and leaves out short parts of the name.
-    pub fn may_be_like(&self, word: &str) -> bool {
+    /// The words of a text for which it makes sense to ask for the rank. These
+    /// are few, as a word needs similar letters. Short parts of the name are
+    /// left out.
+    pub fn candidates<'a>(&self, text: &'a str) -> Vec<&'a str> {
+        let mut found = Vec::new();
+        let (mut start, mut letters) = (0, 0);
+        // A break at the end closes the last word.
+        for (at, byte) in text.bytes().chain(*b" ").enumerate() {
+            match LETTERS[usize::from(byte)] {
+                0 => {
+                    if letters != 0 && self.may_be_like(at - start, letters) {
+                        found.push(&text[start..at]);
+                    }
+                    start = at + 1;
+                    letters = 0;
+                }
+                letter => letters |= letter,
+            }
+        }
+        found
+    }
+
+    fn may_be_like(&self, length: usize, letters: u64) -> bool {
         /// Two edits change up to four letters.
         const MAX_OTHER_LETTERS: u32 = 4;
-        let (length, wanted) = (word.len(), self.lower.len());
-        if length + 2 < wanted && (length * 2 < wanted || !is_telling(word, length)) {
+        let wanted = self.lower.len();
+        if length + 2 < wanted && length * 2 < wanted {
             return false;
         }
-        let letters = letters(word);
         let has_all = self.letters & !letters == 0 || letters & !self.letters == 0;
         has_all || (letters ^ self.letters).count_ones() <= MAX_OTHER_LETTERS
     }
@@ -159,7 +191,7 @@ mod tests {
             for word in words {
                 // Only short parts of a name are left out on purpose.
                 if wanted.rank(word).is_some() && word.len() * 2 >= name.len() {
-                    assert!(wanted.may_be_like(word), "{word} for {name}");
+                    assert_eq!(wanted.candidates(word), [word], "for {name}");
                 }
             }
         }

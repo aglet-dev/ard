@@ -5,6 +5,7 @@
 
 mod words;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write;
@@ -527,9 +528,15 @@ fn similar(name: &str, files: &[PathBuf], config: &Config) -> Vec<Candidate> {
     let wanted = Wanted::new(last);
     let files: Vec<&PathBuf> = files.iter().filter(|path| is_code(path)).collect();
     let found = in_parallel(&files, |path| {
-        let text = read(path).and_then(|bytes| Some(encoding::decode_bytes(&bytes)?.0));
-        let text = text.unwrap_or_default();
-        let words = words::similar(&wanted, &text).into_iter();
+        let bytes = read(path).unwrap_or_default();
+        // Nearly all files are UTF-8, and need no decoding.
+        let decoded = match std::str::from_utf8(&bytes) {
+            Ok(text) => Cow::Borrowed(text),
+            Err(_) => {
+                Cow::Owned(encoding::decode_bytes(&bytes).map_or(String::new(), |(text, ..)| text))
+            }
+        };
+        let words = words::similar(&wanted, &decoded).into_iter();
         words
             .map(|(word, rank)| (word.to_owned(), rank))
             .collect::<Vec<_>>()
