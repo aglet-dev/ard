@@ -85,6 +85,16 @@ pub struct Listing {
 
 /// `skip` leaves out that many symbols from the start.
 pub fn outline(path: &Path, skip: usize, config: &Config) -> Result<Listing, Error> {
+    outline_within(path, skip, &mut Budget::new(config), config)
+}
+
+/// Takes from a budget that other outlines share.
+pub(crate) fn outline_within(
+    path: &Path,
+    skip: usize,
+    budget: &mut Budget,
+    config: &Config,
+) -> Result<Listing, Error> {
     let source = syntax::parse(path)?;
     let total = source.symbols.len();
     if skip > 0 && skip >= total {
@@ -94,8 +104,7 @@ pub fn outline(path: &Path, skip: usize, config: &Config) -> Result<Listing, Err
             format!("cannot skip {skip}: '{}' has {symbols}", path.display()),
         ));
     }
-    let mut budget = Budget::new(config);
-    let symbols = entries(&source.symbols[skip..], &source.text, &mut budget, false);
+    let symbols = entries(&source.symbols[skip..], &source.text, budget, false);
     let shown = skip + symbols.len();
     let first_cut = symbols.iter().zip(&source.symbols[skip..]);
     let mut first_cut = first_cut.filter_map(|(entry, symbol)| {
@@ -214,6 +223,19 @@ pub(crate) fn push_entries(out: &mut String, entries: &[Entry]) {
 impl Listing {
     /// Text output: header, one line per symbol, then a command for the rest.
     pub fn to_text(&self, path: &Path, limits: &Overrides) -> String {
+        let mut out = self.header_and_entries();
+        self.push_hints(&mut out, path, limits, true);
+        out
+    }
+
+    /// One of several outlines. How to go on is left to the caller.
+    pub(crate) fn section(&self, path: &Path, limits: &Overrides) -> String {
+        let mut out = self.header_and_entries();
+        self.push_hints(&mut out, path, limits, false);
+        out
+    }
+
+    fn header_and_entries(&self) -> String {
         let data = &self.data;
         let total = data.total_symbols;
         let range = match data.symbols.len() {
@@ -242,7 +264,6 @@ impl Listing {
             self.truncation_note(),
         );
         push_entries(&mut out, &data.symbols);
-        self.push_hints(&mut out, path, limits);
         out
     }
 
@@ -259,13 +280,13 @@ impl Listing {
 
     /// Prints how to go on and how to complete signatures. The first one gets a
     /// command, of others only the lines are given.
-    fn push_hints(&self, out: &mut String, path: &Path, limits: &Overrides) {
+    fn push_hints(&self, out: &mut String, path: &Path, limits: &Overrides, says_next: bool) {
         let mut hint = |label: &str, resume: &Resume| {
             if let Some(command) = command_line(&resume.args(path, limits)) {
                 let _ = writeln!(out, "{label}: {command}");
             }
         };
-        if let Some(rest) = &self.rest {
+        if let Some(rest) = self.rest.as_ref().filter(|_| says_next) {
             hint("next", rest);
         }
         if let Some(first) = &self.first_cut {
@@ -280,6 +301,14 @@ impl Listing {
             let (shown, more) = others.split_at(others.len().min(MAX_CUT_SHOWN));
             let lines = list_lines(shown, more.len());
             let _ = writeln!(out, "other cut signatures: lines {lines}");
+        }
+    }
+
+    /// Where to go on if not all symbols fit.
+    pub(crate) fn next_skip(&self) -> Option<usize> {
+        match self.rest {
+            Some(Resume::Symbols { skip }) => Some(skip),
+            _ => None,
         }
     }
 

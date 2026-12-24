@@ -184,7 +184,15 @@ fn scan_file(
 ) -> Result<(Reading, Budget), Error> {
     spans.iter().try_for_each(|span| span.check())?;
     let failed = |error| cannot_read(path, &error);
-    let mut file = open(path).map_err(failed)?;
+    let mut file = open(path).map_err(|error| {
+        let mut error = failed(error);
+        if path.is_dir()
+            && let Some(command) = command_line(&resume::outline_args(path))
+        {
+            error.message += &format!("; list it with '{command}'");
+        }
+        error
+    })?;
     let format = Format::of(path, &mut file).map_err(failed)?;
     let is_raw = config.raw || (format == Some(Format::Notebook) && col > 1);
     let mut note = None;
@@ -521,6 +529,17 @@ impl Reading {
     pub(crate) fn push_section(&self, out: &mut String, path: &Path, limits: &Overrides) {
         *out += &self.header(limits);
         out.push('\n');
+        self.push_lines_and_cuts(out, path, limits);
+    }
+
+    /// The numbered lines, and commands for the ends of long ones. Returns
+    /// whether there are such commands.
+    pub(crate) fn push_lines_and_cuts(
+        &self,
+        out: &mut String,
+        path: &Path,
+        limits: &Overrides,
+    ) -> bool {
         match self.view {
             Some(view) => self.push_document(out, view, limits),
             None => self.push_lines(out, limits),
@@ -533,6 +552,7 @@ impl Reading {
             push_end_of_code(out, limits);
         }
         push_cut_lines(out, &cut, path, limits);
+        !cut.is_empty()
     }
 
     /// The command for the outline, if lines were left out.

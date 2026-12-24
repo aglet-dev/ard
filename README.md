@@ -4,7 +4,7 @@ Agent Read: a command-line tool that lets AI agents read code within a fixed
 character budget.
 
 **Status: early release.** `ard read`, `outline`, `symbol`, `search`, `diff` and
-the shims work. `batch`, `pack` and `mcp` are planned: they report that they are not
+the shims work. `batch` and `mcp` are planned: they report that they are not
 implemented and exit with code 2.
 
 ## Installing
@@ -251,7 +251,47 @@ src/budget.rs | 323 lines | symbols 1-5 of 30 | truncated
 next: ard outline src/budget.rs --skip 5 --max-chars 400
 ```
 
-`ard symbol` prints one of them, whole, by its name:
+### Directories
+
+`ard outline` with a directory, or without a path, shows which files there are and
+what each of them defines. It takes the place of `ls`, `find` and `wc -l` when an
+agent does not know where to look:
+
+```console
+$ ard outline
+. | 1204 files
+others: Cargo.toml 119, README.md 100, logo.png
+docs/ 310 files (280 md, 20 png)
+src/:
+main.rs 496 | run, search, files, special, print_stats, +3
+reader.rs 160 | Reader{open, close}, parse
+src/net/ 85 files (80 rs)
+one directory: ard outline src/net
+```
+
+- A line holds the name of a file, how many lines it has, and what it defines, with
+  the members of a type in braces. `+3` counts names that are left out: tests and
+  the shorter functions first. Constants are only named in a file that has nothing
+  else.
+- The files follow a line with the path of their directory. Those that `ard` cannot
+  parse share the line `others:`. Of more than six with the same extension, it gives
+  only the number. A binary file has no number of lines.
+- The overview always fits the budget. In a large tree, some directories only get
+  a line that says how much is in them, and names are shortened to a few. Outline
+  such a directory to look into it, or raise `--max-chars`. With a small one, such as
+  `--max-chars 2000`, there are fewer names or none, which is enough to see the files.
+- Files that `.gitignore` or `.ignore` exclude and hidden files are left out unless
+  `--no-ignore` and `--hidden` ask for them. Symbolic links are listed with where they
+  lead, but not followed.
+- Only the files that are listed are read, so it takes about as long as a search,
+  also for tens of thousands of files.
+
+`ard outline a.rs b.rs src/net` outlines several files and directories within one
+budget. `next:` then lists what is left.
+
+### One symbol
+
+`ard symbol` prints a function or type, whole, by its name:
 
 ```console
 $ ard symbol src/budget.rs ClippedLine::fmt
@@ -264,6 +304,34 @@ src/budget.rs:18-24 | method ClippedLine::fmt
 23	        Ok(())
 24	    }
 ```
+
+Without the file, it looks in all source files below the current directory, so there
+is no need to search first. A directory can be given, too:
+
+```console
+$ ard symbol to_text
+error: 'to_text' is the name of 13 symbols in '.'
+src/diff/mod.rs:1193-1205	method Diff::to_text
+src/diff/mod.rs:1219-1240	method NotFound::to_text
+...
+select one: ard symbol src/diff/mod.rs to_text --line 1193
+$ ard symbol src Diff::to_text Overrides
+```
+
+- Several names print several symbols within one budget. `next:` then reads the lines
+  that did not fit.
+- The first of several arguments is the path if there is a file or directory of that
+  name. Put `.` before it if it is a name all the same.
+- `see also:` below the code tells where other files declare the symbol or add to it,
+  such as a header in C or an extension in Swift.
+- Twenty symbols are listed at a time (`ARD_MAX_MATCHES`), and `next:` goes on.
+- If a word is in the source files but is not the name of a symbol, the error says
+  so and gives the search for it.
+- In a directory, a part of a long function (see below) is not found by a method that
+  is only called, as in `a.b()`, except in Kotlin, Swift, JavaScript, TypeScript, C#
+  and Ruby.
+
+### Long functions
 
 Under a function of 100 lines or more, the outline also lists its larger parts, so
 that an agent can read the one it needs instead of all of it:
@@ -291,6 +359,8 @@ $ ard outline NiaApp.kt
 - Blocks count as symbols in the first line and for `--skip`. In JSON their
   `kind` is `block`.
 
+### Markdown
+
 Of a Markdown file, the outline lists the headings, each with the first and last line
 of its section, so that an agent can read one section of a long document:
 
@@ -309,7 +379,7 @@ README.md | 528 lines | 13 sections
 Read one with `ard read README.md:111-127`, or with
 `ard symbol README.md 'Without line numbers'`.
 
-More about both commands:
+### Details
 
 - Languages: Rust, Python, TypeScript, TSX, JavaScript, JSX, Go, C, C++, Java, C#,
   Ruby, Kotlin and Swift, and Markdown (`.md`, `.mdx` and `.mdc`, among others),
