@@ -213,12 +213,15 @@ fn several_parts_of_one_name_are_listed_with_their_paths() {
     let dir = write("Cargo.lock", LOCK);
     let (out, errors, code) = run(&dir, &["symbol", "Cargo.lock", "syn"]);
     assert_eq!((out.as_str(), code), ("", Some(3)));
+    let quote = if cfg!(windows) { '"' } else { '\'' };
     assert_eq!(
         errors,
-        "error: 'syn' is the name of 2 parts in 'Cargo.lock'\n\
+        format!(
+            "error: 'syn' is the name of 2 parts in 'Cargo.lock'\n\
          8-13\titem package[1] | syn | 3 keys: name, version, dependencies\n\
          15-17\titem package[2] | syn | 2 keys: name, version\n\
-         select one: ard symbol Cargo.lock 'package[1]'\n"
+         select one: ard symbol Cargo.lock {quote}package[1]{quote}\n"
+        )
     );
     let one = stdout(&dir, &["symbol", "Cargo.lock", "syn", "--line", "16"]);
     assert!(one.starts_with("Cargo.lock:15-17 | item package[2]\n"));
