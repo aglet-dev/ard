@@ -170,6 +170,21 @@ impl Budget {
         self.exhausted |= self.used >= self.max_chars;
     }
 
+    /// Like `admit_chars`, for text of several lines, to which the line limit does
+    /// not apply.
+    pub fn admit_block(&mut self, prefix_chars: usize, chars: usize) -> Option<usize> {
+        let max_line_len = std::mem::replace(&mut self.max_line_len, usize::MAX);
+        let shown = self.admit_chars(prefix_chars, chars);
+        self.max_line_len = max_line_len;
+        shown
+    }
+
+    /// Refuses everything from now on, to stop at a better place than the end.
+    pub fn exhaust(&mut self) {
+        self.exhausted = true;
+        self.truncated = true;
+    }
+
     /// Characters handed out so far.
     pub fn used(&self) -> usize {
         self.used
@@ -197,6 +212,7 @@ mod tests {
             max_line_len: max_line_len.try_into().ok(),
             max_matches: None,
             no_line_numbers: false,
+            raw: false,
         };
         Budget::new(&Config::resolve(&overrides, OnInvalid::Reject, |_| None).unwrap())
     }

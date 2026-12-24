@@ -69,6 +69,7 @@ fn every_symbol_of_every_sample_is_exactly_its_lines() {
         max_line_len: 100_000.try_into().ok(),
         max_matches: None,
         no_line_numbers: false,
+        raw: false,
     };
     let config = Config::resolve(&limits, OnInvalid::Reject, |_| None).unwrap();
     // Each symbol parses its file again, so the files share the work.
