@@ -145,6 +145,32 @@ fn searching_10_000_files_takes_less_than_200_ms() {
     assert!(slowest < Duration::from_millis(200), "{slowest:?}");
 }
 
+#[test]
+#[ignore = "measures time"]
+fn finding_the_way_in_10_000_files_takes_less_than_200_ms() {
+    let dir = directory("performance_directories");
+    repository(&dir);
+    let cases: [(&str, &[&str]); 4] = [
+        ("overview", &["outline"]),
+        ("overview of 500 files", &["outline", "package_07"]),
+        ("one symbol", &["symbol", "rare_name"]),
+        ("no such symbol", &["symbol", "rare_nmae"]),
+    ];
+    let mut slowest = Duration::ZERO;
+    for (name, args) in cases {
+        let time = p95(&dir, args);
+        println!("p95 of 100 runs: {name} {time:.2?}");
+        slowest = slowest.max(time);
+    }
+    assert!(slowest < Duration::from_millis(200), "{slowest:?}");
+    // Every file that has the name is parsed, which is not part of the goal.
+    let mut common = ard(&["symbol", "common_name"]);
+    let start = Instant::now();
+    let status = common.current_dir(&dir).stderr(Stdio::null()).status();
+    assert_eq!(status.unwrap().code(), Some(3));
+    println!("500 symbols with the name {:.2?}", start.elapsed());
+}
+
 #[cfg(unix)]
 #[test]
 #[ignore = "measures time"]

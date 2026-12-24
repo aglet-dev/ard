@@ -29,6 +29,7 @@ use regex::{Regex, RegexBuilder};
 
 use crate::budget::Budget;
 use crate::config::{Config, Overrides};
+use crate::files::{self, Filter, MAX_THREADS, shown_path};
 use crate::model::{Error, ErrorCode};
 use crate::reader::{binary, cannot_read, on_one_line, plural};
 use crate::resume::{command_line, operand};
@@ -40,8 +41,6 @@ use scan::{Needle, Scanned};
 
 /// Files handed to a searching thread at a time.
 const BATCH: usize = 32;
-/// More threads than this get in each other's way when opening files.
-const MAX_THREADS: usize = 12;
 /// Lines next to a match that no function or type of moderate length holds.
 const WHOLE_CONTEXT: usize = 3;
 
@@ -258,22 +257,12 @@ fn push_command(message: &mut String, label: &str, query: &Query) {
     }
 }
 
-/// Files in path order: the entries of a directory sorted by name, each
-/// directory in the place of its name. Symbolic links are not followed.
-///
-/// Ignore rules hold as in git, and also outside a repository. Git's own
-/// directory never has what a search is meant to find, so asking for hidden
-/// files alone does not include it.
 fn walk(query: &Query, root: &Path) -> WalkBuilder {
-    let mut builder = WalkBuilder::new(root);
-    builder
-        .standard_filters(!query.no_ignore)
-        .hidden(!query.hidden)
-        .require_git(false);
-    if !query.no_ignore {
-        builder.filter_entry(|entry| entry.file_name() != ".git");
-    }
-    builder
+    let filter = Filter {
+        no_ignore: query.no_ignore,
+        hidden: query.hidden,
+    };
+    files::walk(root, filter)
 }
 
 /// `None` for an entry that is no regular file.
@@ -450,11 +439,6 @@ fn collect(
             }
         }
     }
-}
-
-/// Searching `.` finds `./src/a.rs`, which is written `src/a.rs`.
-fn shown_path(path: &Path) -> &Path {
-    path.strip_prefix(".").unwrap_or(path)
 }
 
 impl Query {

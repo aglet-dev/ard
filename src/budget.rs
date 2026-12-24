@@ -164,6 +164,12 @@ impl Budget {
         Some(shown)
     }
 
+    /// Takes characters for text that was fitted by other means.
+    pub fn spend(&mut self, chars: usize) {
+        self.used = self.used.saturating_add(chars);
+        self.exhausted |= self.used >= self.max_chars;
+    }
+
     /// Characters handed out so far.
     pub fn used(&self) -> usize {
         self.used
