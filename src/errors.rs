@@ -32,6 +32,11 @@ impl Unparsed {
         if root.has_error() {
             collect(root, text, &mut found);
         }
+        Self::among(found)
+    }
+
+    /// Joins ranges that touch, which come in any order.
+    pub(crate) fn among(mut found: Vec<Lines>) -> Self {
         found.sort_by_key(|lines| (lines.start, lines.end));
         let mut merged: Vec<Lines> = Vec::new();
         for lines in found {

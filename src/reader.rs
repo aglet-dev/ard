@@ -6,6 +6,7 @@
 use std::collections::VecDeque;
 use std::fmt::Write;
 use std::io;
+use std::ops::RangeInclusive;
 use std::path::Path;
 
 use serde::Serialize;
@@ -163,18 +164,6 @@ pub fn read(path: &Path, selection: Selection, config: &Config) -> Result<Readin
     Ok(reading)
 }
 
-/// Reads lines of content that is open already. `path` is where it is from.
-pub(crate) fn read_lines(
-    path: &Path,
-    content: &mut Content,
-    span: Span,
-    config: &Config,
-) -> Result<Reading, Error> {
-    let budget = Budget::new(config);
-    let (reading, _) = scan_file(path, content, &[span], None, 1, budget, config)?;
-    Ok(reading)
-}
-
 /// Reads ranges of one file. Returns what is left of the budget as well.
 /// Fails only if none of the ranges can be read.
 pub(crate) fn read_spans(
@@ -185,8 +174,53 @@ pub(crate) fn read_spans(
 ) -> Result<(Reading, Budget), Error> {
     let spans = in_order(spans);
     spans.iter().try_for_each(|span| span.check())?;
-    let mut content = Content::open(path)?;
-    scan_file(path, &mut content, &spans, None, 1, budget, config)
+    read_open(path, &mut Content::open(path)?, &spans, budget, config)
+}
+
+/// The same for content that is open already, and ranges in order. `path` is
+/// where it is from.
+pub(crate) fn read_open(
+    path: &Path,
+    content: &mut Content,
+    spans: &[Span],
+    budget: Budget,
+    config: &Config,
+) -> Result<(Reading, Budget), Error> {
+    scan_file(path, content, spans, None, 1, budget, config)
+}
+
+/// Reads a part of one line, to which the line limit does not apply.
+pub(crate) fn read_columns(
+    path: &Path,
+    content: &mut Content,
+    line: usize,
+    columns: RangeInclusive<usize>,
+    budget: Budget,
+    config: &Config,
+) -> Result<(Reading, Budget), Error> {
+    let span = Span {
+        start: line,
+        end: Some(line),
+    };
+    let wanted = columns.end() + 1 - columns.start();
+    let for_line = budget.for_line(wanted);
+    let (mut reading, used) = scan_file(
+        path,
+        content,
+        &[span],
+        None,
+        *columns.start(),
+        for_line,
+        config,
+    )?;
+    // What comes after the part in its line was not asked for.
+    if let [line] = &mut reading.data.lines[..]
+        && line.text.chars().count() == wanted
+    {
+        line.truncated_chars = 0;
+        reading.hidden.clear();
+    }
+    Ok((reading, budget.after(&used)))
 }
 
 /// `last` replaces the ranges by the last lines of the file. `spans` holds at

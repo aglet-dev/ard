@@ -2,6 +2,7 @@
 
 use std::ffi::OsString;
 use std::fmt::Write;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -17,7 +18,7 @@ use crate::reader::{self, ReadData, Reading, Span, encoding_cell, header_path};
 use crate::reader::{line_range, plural, push_end_of_code, truncation_note};
 use crate::resume::{command_line, json_args, operand, outline_args};
 use crate::similar;
-use crate::syntax::{self, Kind, Outline, Symbol};
+use crate::syntax::{self, Kind, Outline, Structure, Symbol};
 
 const MAX_SUGGESTIONS: usize = 5;
 /// Header and hints share 500 characters.
@@ -51,6 +52,33 @@ pub struct Position {
     pub name: String,
     pub start: usize,
     pub end: usize,
+    /// Where in the line it is, if only that is shown of a long one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub columns: Option<Columns>,
+}
+
+/// First and last column, both included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Columns {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl Columns {
+    /// Of a part of a file with data, if it is in a line that is too long to be
+    /// shown.
+    fn of(range: &Range<usize>, text: &str, config: &Config) -> Option<Self> {
+        let start = text[..range.start].rfind('\n').map_or(0, |at| at + 1);
+        let rest = &text[range.end..];
+        let end = range.end + rest.find('\n').unwrap_or(rest.len());
+        let is_long = text[start..end].chars().count() > config.max_line_len.get();
+        let before = text[start..range.start].chars().count();
+        let part = &text[range.clone()];
+        (is_long && !part.is_empty() && !part.contains('\n')).then(|| Self {
+            start: before + 1,
+            end: before + part.chars().count(),
+        })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -136,8 +164,8 @@ pub fn symbol(
     let mut content = Content::open(path)?;
     let source = syntax::parse_content(path, &mut content)?;
     let pick = pick(&source, path, name, line, config)?;
-    let reading = reader::read_lines(path, &mut content, pick.span(), config)?;
-    Ok(Extract { pick, reading })
+    let (extract, _) = pick.read_open(&mut content, Budget::new(config), config)?;
+    Ok(extract)
 }
 
 /// Finds a symbol in a file that has been parsed.
@@ -150,7 +178,22 @@ pub(crate) fn pick(
 ) -> Result<Pick, NotFound> {
     let query = Name::new(name, source.language);
     let noun = source.language.noun();
-    let Found { matches, selected } = find(&source.symbols, &query, line);
+    let parts = match &source.tree {
+        Structure::Data(parts) => Some(parts),
+        _ => None,
+    };
+    let found = parts.map(|parts| parts.find(&source.text, name));
+    let Found { matches, selected } = match &found {
+        Some(found) => {
+            let matches: Vec<&Symbol> = found.iter().collect();
+            let selected = match line {
+                Some(line) => innermost(&matches, line),
+                None => matches.clone(),
+            };
+            Found { matches, selected }
+        }
+        None => find(&source.symbols, &query, line),
+    };
     let choices = |candidates: &[&Symbol], suggestions: Vec<String>| {
         let shown = entries(
             candidates.iter().copied(),
@@ -176,7 +219,13 @@ pub(crate) fn pick(
         let names = source.symbols.iter();
         let names = names.filter(|symbol| symbol.kind != Kind::Block);
         let names = names.map(|symbol| symbol.name.as_str());
-        let similar = similar::closest_names(query.last(), names, MAX_SUGGESTIONS);
+        let similar = match parts {
+            Some(parts) => parts.similar(&source.text, name, MAX_SUGGESTIONS),
+            None => similar::closest_names(query.last(), names, MAX_SUGGESTIONS)
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        };
         let mut message = format!("no {noun} '{name}' in '{shown_path}'");
         if !source.unparsed.is_empty() {
             let lines = source.unparsed.describe();
@@ -184,7 +233,7 @@ pub(crate) fn pick(
         }
         return Err(NotFound {
             error: Error::new(ErrorCode::NotFound, message),
-            choices: choices(&[], similar.into_iter().map(str::to_owned).collect()),
+            choices: choices(&[], similar),
         });
     }
     let (Some(first), Some(last)) = (selected.first(), selected.last()) else {
@@ -197,8 +246,12 @@ pub(crate) fn pick(
             choices: choices(&matches, Vec::new()),
         });
     };
-    // Several on the same lines, as in minified code, print the same.
-    let same_lines = |symbol: &&Symbol| (symbol.start, symbol.end) == (last.start, last.end);
+    // Several on the same lines, as in minified code, print the same. Of data,
+    // only a part of a long line is printed.
+    let same_lines = |symbol: &&Symbol| match parts {
+        Some(_) => symbol.signature_range == last.signature_range,
+        None => (symbol.start, symbol.end) == (last.start, last.end),
+    };
     if !selected.iter().all(same_lines) {
         return Err(NotFound {
             error: Error::new(
@@ -214,6 +267,13 @@ pub(crate) fn pick(
     let declarations = matches.iter().filter(|other| {
         other.is_declaration && other.name == first.name && other.start != first.start
     });
+    let mut position = Position::of(first);
+    if parts.is_some() {
+        position.columns = Columns::of(&first.signature_range, &source.text, config);
+        if position.columns.is_some() {
+            position.start = position.end;
+        }
+    }
     Ok(Pick {
         path: path.to_path_buf(),
         language: source.language,
@@ -224,7 +284,7 @@ pub(crate) fn pick(
                 end: other.end,
             })
             .collect(),
-        symbol: Position::of(first),
+        symbol: position,
         elsewhere: Vec::new(),
     })
 }
@@ -236,6 +296,7 @@ impl Position {
             name: symbol.name.clone(),
             start: symbol.start,
             end: symbol.end,
+            columns: None,
         }
     }
 }
@@ -250,7 +311,28 @@ impl Pick {
 
     /// Reads the symbol, and returns what is left of the budget as well.
     pub(crate) fn read(self, budget: Budget, config: &Config) -> Result<(Extract, Budget), Error> {
-        let (reading, budget) = reader::read_spans(&self.path, &[self.span()], budget, config)?;
+        let mut content = Content::open(&self.path)?;
+        self.read_open(&mut content, budget, config)
+    }
+
+    /// The same for a file that is open already.
+    fn read_open(
+        self,
+        content: &mut Content,
+        budget: Budget,
+        config: &Config,
+    ) -> Result<(Extract, Budget), Error> {
+        let (reading, budget) = match self.symbol.columns {
+            Some(Columns { start, end }) => reader::read_columns(
+                &self.path,
+                content,
+                self.symbol.start,
+                start..=end,
+                budget,
+                config,
+            )?,
+            None => reader::read_open(&self.path, content, &[self.span()], budget, config)?,
+        };
         let extract = Extract {
             pick: self,
             reading,
@@ -496,10 +578,13 @@ impl Extract {
         } else {
             String::new()
         };
+        let columns = symbol.columns.map_or_else(String::new, |columns| {
+            format!(", columns {}", line_range(columns.start, columns.end))
+        });
         format!(
             "{}:{}{of} | {} {name}{}{}{}\n",
             header_path(&data.path),
-            line_range(data.start, data.end),
+            line_range(data.start, data.end) + &columns,
             symbol.kind.name(),
             encoding_cell(&data.encoding, data.encoding_guessed, data.replacements),
             self.pick.unparsed.header_note(),
@@ -570,10 +655,15 @@ impl From<Extract> for SymbolData {
 
 impl Choices {
     /// Selects one of several symbols with the same name.
-    fn select_args(&self, name: &str, line: usize) -> Vec<OsString> {
+    fn select_args(&self, entry: &Entry, name: &str) -> Vec<OsString> {
         let mut args = self.command.clone();
-        args.extend([name.into(), "--line".into()]);
-        args.push(line.to_string().into());
+        if entry.kind.is_data() {
+            // The whole path of a part is enough.
+            args.push(entry.name.as_str().into());
+        } else {
+            args.extend([name.into(), "--line".into()]);
+            args.push(entry.start.to_string().into());
+        }
         args
     }
 
@@ -591,7 +681,7 @@ impl Choices {
             let _ = writeln!(out, "similar: {}", shown.join(", "));
         }
         if let Some(first) = self.candidates.first()
-            && let Some(command) = command_line(&self.select_args(name, first.start))
+            && let Some(command) = command_line(&self.select_args(first, name))
         {
             let _ = writeln!(out, "select one: {command}");
         }

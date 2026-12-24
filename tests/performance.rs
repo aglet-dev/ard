@@ -52,7 +52,7 @@ fn an_outline_of_5000_lines_takes_about_30_ms() {
     let samples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/samples");
     let mut slow = Vec::new();
     for name in [
-        "rs", "py", "ts", "tsx", "jsx", "go", "c", "cpp", "java", "cs", "rb", "kt", "swift",
+        "rs", "py", "ts", "tsx", "jsx", "go", "c", "cpp", "java", "cs", "rb", "kt", "swift", "sh",
     ] {
         let file = format!("sample.{name}");
         let source = std::fs::read_to_string(samples.join(&file)).unwrap();

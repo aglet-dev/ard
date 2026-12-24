@@ -622,7 +622,7 @@ impl Differ<'_> {
         self.load(0..1)?;
         let (change, patch, outlines) = self.file(0);
         let (Some(patch), Some(outlines)) = (patch, outlines) else {
-            Language::supported(&change.path)?;
+            Language::with_symbols(&change.path)?;
             return self.one_file(None);
         };
         let (touched, outside) = outlines.touched(patch);
@@ -813,12 +813,12 @@ impl Differ<'_> {
         let path = self.shown_path(&change.path);
         let shown = path.to_string_lossy().into_owned();
         let (Some(patch), Some(outlines)) = (patch, outlines) else {
-            Language::supported(&change.path)?;
+            Language::with_symbols(&change.path)?;
             // Without changed lines there is nothing to look into.
             self.resolved.name = None;
             return Ok(self.one_file(None)?);
         };
-        let language = Language::supported(&change.path)?;
+        let language = Language::with_symbols(&change.path)?;
         let wanted = Name::new(name, language);
         let names = |is_wanted: fn(&Symbol) -> bool| {
             let names = outlines.names(is_wanted).into_iter();

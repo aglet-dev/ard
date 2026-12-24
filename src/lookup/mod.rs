@@ -336,7 +336,7 @@ fn ignores_files(request: &Request, listed: usize) -> bool {
     };
     let is_source = |entry: &ignore::DirEntry| {
         entry.file_type().is_some_and(|kind| kind.is_file())
-            && Language::supported(entry.path()).is_ok()
+            && Language::with_symbols(entry.path()).is_ok()
     };
     !request.filter.no_ignore && {
         let files = walk(request.root(), all).build().filter_map(Result::ok);
@@ -352,7 +352,7 @@ fn source_files(root: &Path, filter: Filter) -> Vec<PathBuf> {
     let files = entries.filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()));
     let files = files.map(|entry| shown_path(entry.path()).to_path_buf());
     files
-        .filter(|path| Language::supported(path).is_ok())
+        .filter(|path| Language::with_symbols(path).is_ok())
         .collect()
 }
 

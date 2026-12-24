@@ -5,15 +5,14 @@ use std::ops::Range;
 use std::path::Path;
 
 use serde::Serialize;
-use tree_sitter::Tree;
 
 use crate::budget::{Budget, elide_middle};
 use crate::config::{Config, Overrides};
 use crate::errors::{Lines, list_lines};
 use crate::model::{Envelope, Error, ErrorCode};
 use crate::reader::{encoding_cell, header_path, line_range, plural, truncation_note};
-use crate::resume::{Resume, command_line, json_args};
-use crate::syntax::{self, Kind, Symbol};
+use crate::resume::{Resume, command_line, json_args, part_args};
+use crate::syntax::{self, Kind, Structure, Symbol};
 
 /// Indentation stops here; code nested deeper is not written by hand.
 const MAX_INDENT: usize = 20;
@@ -78,7 +77,9 @@ pub struct Listing {
     first_cut: Option<Resume>,
     /// Freeing it takes a tenth of the time of an outline, which a process
     /// that is about to end can save by forgetting the listing.
-    _tree: Option<Tree>,
+    _tree: Structure,
+    /// The name of a part, if its lines do not tell it from the others.
+    example: Option<String>,
     /// What the entries are called.
     noun: &'static str,
 }
@@ -116,6 +117,11 @@ pub(crate) fn outline_within(
         })
     });
     let first_cut = first_cut.next();
+    let shares_line = |pair: &&[Entry]| {
+        pair[0].start == pair[1].end && pair[1].kind.is_data() && !pair[1].name.is_empty()
+    };
+    let example = symbols.windows(2).find(shares_line);
+    let example = example.map(|pair| pair[1].name.clone());
     Ok(Listing {
         data: OutlineData {
             path: path.to_string_lossy().into_owned(),
@@ -136,6 +142,7 @@ pub(crate) fn outline_within(
         note: source.unparsed.header_note(),
         rest: (shown < total).then_some(Resume::Symbols { skip: shown }),
         first_cut,
+        example,
         _tree: source.tree,
         noun: source.language.noun(),
     })
@@ -186,6 +193,12 @@ pub(crate) fn entries<'a>(
             // The marks of the heading give the level.
             Kind::Section if on_their_own => format!("section {name} | "),
             Kind::Section => String::new(),
+            kind if kind.is_data() && !on_their_own => format!("{:indent$}", ""),
+            // Of a variable in Shell, no more than the name is shown.
+            Kind::Variable if symbol.signature == symbol.name => {
+                format!("{:indent$}variable ", "")
+            }
+            kind if symbol.signature.is_empty() => format!("{} {name}", kind.name()),
             kind => format!("{:indent$}{} {name} | ", "", kind.name()),
         };
         let prefix = format!("{}\t", line_range(symbol.start, symbol.end));
@@ -204,8 +217,9 @@ pub(crate) fn entries<'a>(
             // A heading is at the start of its section.
             signature_lines: (shown.truncated_chars > 0
                 && !symbol.kind.is_value()
-                && symbol.kind != Kind::Section)
-                .then(|| lines_of(text, &symbol.signature_range)),
+                && symbol.kind != Kind::Section
+                && !symbol.kind.is_data())
+            .then(|| lines_of(text, &symbol.signature_range)),
             line: format!("{prefix}{}", shown.to_string().trim_end()),
         })
     };
@@ -297,6 +311,11 @@ impl Listing {
             .filter_map(|entry| entry.signature_lines)
             .skip(1)
             .collect();
+        if let Some(example) = &self.example
+            && let Some(command) = command_line(&part_args(path, example))
+        {
+            let _ = writeln!(out, "read one: {command}");
+        }
         if !others.is_empty() {
             let (shown, more) = others.split_at(others.len().min(MAX_CUT_SHOWN));
             let lines = list_lines(shown, more.len());
