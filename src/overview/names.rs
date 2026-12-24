@@ -6,7 +6,7 @@
 //! shown keep the order of the file, with methods in braces behind their type:
 //! `Reader{open, close}, parse`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::budget::elide_middle;
 use crate::language::Language;
@@ -59,7 +59,10 @@ impl Names {
         let mut names = Self::default();
         let mut known: HashMap<(Option<usize>, String), usize> = HashMap::new();
         // Namespaces and the like, which only wrap what the file defines.
-        let mut wrappers: Vec<&Symbol> = Vec::new();
+        let mut wrappers: HashSet<&str> = HashSet::new();
+        // The title of a document says less than the headings below it.
+        let mut top = symbols.iter().filter(|symbol| symbol.depth == 0);
+        let is_titled = top.next().is_some() && top.next().is_none();
         // Local functions and types are inside of these lines.
         let mut code_end = 0;
         for (index, symbol) in symbols.iter().enumerate() {
@@ -75,19 +78,14 @@ impl Names {
             let holds_next = symbols
                 .get(index + 1)
                 .is_some_and(|next| next.depth > symbol.depth);
-            wrappers.truncate(
-                wrappers
-                    .iter()
-                    .take_while(|outer| outer.depth < symbol.depth)
-                    .count(),
-            );
             let is_wrapper = match symbol.kind {
                 Kind::Namespace => true,
                 Kind::Module => language == Language::Ruby && holds_next,
+                Kind::Section => is_titled && symbol.depth == 0 && holds_next,
                 _ => false,
             };
             if is_wrapper {
-                wrappers.push(symbol);
+                wrappers.insert(symbol.name.as_str());
                 continue;
             }
             // Its file is listed as well.
@@ -96,9 +94,7 @@ impl Names {
             if is_declared_module || is_trait_impl || is_test_module(symbol, language) {
                 continue;
             }
-            let outer = wrappers.last().map(|outer| outer.name.as_str());
-            let own = outer.and_then(|outer| symbol.name.strip_prefix(outer)?.strip_prefix("::"));
-            let own = own.unwrap_or(&symbol.name);
+            let own = without_wrapper(&symbol.name, &wrappers);
             let (owner, member) = match own.split_once("::") {
                 Some((owner, member)) => (owner, Some(member)),
                 None => (own, None),
@@ -247,6 +243,13 @@ fn rest_mark(left: usize) -> String {
         0 => String::new(),
         left => format!(", +{left}"),
     }
+}
+
+/// The name inside of the innermost wrapper.
+fn without_wrapper<'a>(name: &'a str, wrappers: &HashSet<&str>) -> &'a str {
+    let mut parts = name.rmatch_indices("::");
+    let outer = parts.find(|(at, _)| wrappers.contains(&name[..*at]));
+    outer.map_or(name, |(at, separator)| &name[at + separator.len()..])
 }
 
 fn is_test_module(symbol: &Symbol, language: Language) -> bool {

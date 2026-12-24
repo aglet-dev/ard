@@ -9,6 +9,8 @@ pub mod errors;
 pub mod files;
 pub mod language;
 pub mod lookup;
+#[cfg(feature = "markdown")]
+pub mod markdown;
 pub mod model;
 pub mod outline;
 pub mod outlines;

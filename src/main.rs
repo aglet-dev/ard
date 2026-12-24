@@ -53,7 +53,7 @@ const PLANNED: [&str; 2] = ["batch", "mcp"];
           ard search PATTERN [PATH]  find where something is; 'foo|bar' finds either word\n  \
           ard search PATTERN -W      find it and print the functions it is in, whole\n  \
           ard outline [DIR]          see which files there are and what each defines\n  \
-          ard outline FILE           see what a source file defines, with line numbers\n  \
+          ard outline FILE           see what a source file or a .md file holds, by line\n  \
           ard symbol NAME...         get functions or types whole, wherever they are\n  \
           ard read FILE -s 40 -e 80  read other lines, or files that are not source code\n  \
           ard read a.rs:10-40,80-95 b.rs c.rs:200-   read several places at once\n  \
@@ -109,7 +109,7 @@ enum Command {
         replaced by U+FFFD and counted in the first line. Binary files are refused.")]
     Read(ReadArgs),
 
-    /// List the symbols of source files, or the files of directories
+    /// List the symbols of source files, the headings of Markdown, or the files of directories
     #[command(after_help = "\
         A directory gives one line per file: its name, how many lines it has, and what it\n\
         defines, as in 'reader.rs 120 | Reader{open, close}, parse, +3'. Members of a type\n\
@@ -124,9 +124,13 @@ enum Command {
         signature. Fields and local variables are not listed. Languages: Rust, Python,\n\
         TypeScript, TSX, JavaScript, JSX, Go, C, C++, Java, C#, Ruby, Kotlin and Swift,\n\
         told by the file extension.\n\n\
+        Of a Markdown file, each line gives the first and last line of a section and its\n\
+        heading. A section includes those below it.\n\n\
         Under a function of 100 lines or more, lines marked 'block' show its larger\n\
         parts, such as calls with a closure, conditions and loops. Read just the one you\n\
         need with 'ard read FILE -s START -e END', or by its name with 'ard symbol'.\n\n\
+        Of a Markdown file, each line gives the first and last line of a section and its\n\
+        heading. A section includes those below it.\n\n\
         'next:' lists the remaining symbols. If only a signature was cut, the outline is\n\
         complete: 'full signature:' is there in case you need the rest of it.\n\n\
         'partial: could not parse line 7' means that this line was not understood, and\n\
@@ -158,6 +162,9 @@ enum Command {
         'Reader.open'. '::open' is only the outermost one. If several symbols have the\n\
         name, they are listed and the exit code is 3. If none has it, the parts of long\n\
         functions that 'ard outline' marks 'block' are searched, such as 'LazyColumn'.\n\n\
+        In a Markdown file, NAME is a heading, or how it starts: '2.3' for '2.3 Names'.\n\
+        'Setup::Linux' is the one below 'Setup'. In a directory, it has to be the whole\n\
+        heading, and symbols in code come first.\n\n\
         'see also:' tells which other files declare the symbol or add to it, such as a\n\
         header in C or an extension in Swift."
     )]
@@ -200,7 +207,8 @@ enum Command {
         -W shows the function or type around each match, each one once. Of one with more\n\
         than 100 lines, it shows the innermost block that is shorter, or else 3 lines on\n\
         each side of the match, below a line such as '@@ function run, lines 40-310'.\n\
-        Outside of functions and in other files, it shows these 3 lines as well.")]
+        Outside of functions and in other files, Markdown included, it shows these 3 lines\n\
+        as well.")]
     Search(SearchArgs),
 
     /// Show what changed in a git or jj repository

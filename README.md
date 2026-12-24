@@ -291,10 +291,31 @@ $ ard outline NiaApp.kt
 - Blocks count as symbols in the first line and for `--skip`. In JSON their
   `kind` is `block`.
 
+### Markdown
+
+Of a Markdown file, the outline lists the headings, each with the first and last line
+of its section, so that an agent can read one section of a long document:
+
+```console
+$ ard outline README.md
+README.md | 528 lines | 13 sections
+1-528	# ard
+...
+70-169	## Reading
+111-127	### Without line numbers
+129-169	### Several places at once
+171-289	## Outlines and symbols
+...
+```
+
+Read one with `ard read README.md:111-127`, or with
+`ard symbol README.md 'Without line numbers'`.
+
 ### Details
 
 - Languages: Rust, Python, TypeScript, TSX, JavaScript, JSX, Go, C, C++, Java, C#,
-  Ruby, Kotlin and Swift, recognized by the file extension. Any other file is an
+  Ruby, Kotlin and Swift, and Markdown (`.md`, `.mdx` and `.mdc`, among others),
+  recognized by the file extension. Any other file is an
   `unsupported_language` error, and can be read with `ard read`.
 - A symbol starts with the decorators, attributes and doc comments directly
   above it. In Go, C, C++, Python and Ruby, that is any comment directly above.
@@ -323,6 +344,15 @@ $ ard outline NiaApp.kt
   is an error in the file or syntax that the grammar does not know, such as C hidden in
   macros.
   In JSON these are `partial`, `unparsed` and `more_unparsed`.
+- In Markdown, a section lasts until the next heading of the same or a higher level, so
+  it includes the sections below it. `text before them: 1-6` in the first line are
+  lines above the first heading. Headings in lists and quotations and those written in
+  HTML, as in `<h1>`, are not listed.
+- A section is named by its heading without markup such as backticks and link targets.
+  `ard symbol` also takes it with markup, in any case, or only its start: `2.3` for
+  `2.3 Names`. `Setup::Linux` is the one below `Setup`. The title of the document, if
+  there is one heading above all others, is left out of the names. With several
+  sections of one name, take the lines from the outline, or `--line`.
 - Files over 10 MB are refused.
 
 Each language is a Cargo feature, all on by default: `cargo build
@@ -385,7 +415,8 @@ src/budget.rs
   of an output gives up context if the budget is too small for it.
 - `-W` prints a function once, with all of its matches marked. If it has more than
   100 lines, only its innermost shorter block is shown, or else 3 lines on each side
-  of the match. `@@ function run, lines 40-310` above them names the function. Outside
+  of the match. `@@ function run, lines 40-310` above them names the function. In
+  Markdown, it is always these 3 lines, with the name of the section. Outside
   of functions, and in files that `ard outline` does not support, it is these 3 lines,
   or as many as `-C` says. A function is not split between two outputs, so
   there can be more matches than `-m` allows. This is for names with few matches:
@@ -480,6 +511,7 @@ number in the old file, all others are those in the new one. `@@` starts a new p
   difference. `--skip N --col N` reads it on.
 - Symbols come from both versions of the file, so a deleted function is found, too.
   The parts of a long function are not listed, but found by name, as in `ard symbol`.
+  Of Markdown files, the sections are named.
   `partial` means that a version has syntax errors, and that symbols may be missing.
 - The output is no patch. To save or apply a change, use `git diff` itself. That is
   also why there is no shim for `git`.

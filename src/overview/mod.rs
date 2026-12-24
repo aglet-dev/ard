@@ -149,7 +149,11 @@ pub fn overview(
     }
     let (page, cost) = plan.page(skip, budget);
     let files: Vec<&File> = page.iter().flat_map(|entry| entry.item.files()).collect();
-    let sources = files.iter().filter(|file| file.is_source).count().max(1);
+    let sources = files
+        .iter()
+        .filter(|file| file.language.is_some())
+        .count()
+        .max(1);
     let wants_names = budget.saturating_sub(cost) / sources >= MIN_ROOM;
     let facts = in_parallel(&files, |file| Facts::of(file, wants_names));
 
@@ -229,7 +233,7 @@ impl Facts {
                 };
             }
         };
-        let wants_names = wants_names && file.is_source && bytes.len() <= MAX_PARSED;
+        let wants_names = wants_names && file.language.is_some() && bytes.len() <= MAX_PARSED;
         // Decoding is only needed where a line break is not one byte.
         let is_plain = encoding::sniff_bytes(&bytes).is_some_and(|encoding| encoding.is_utf8());
         if is_plain && !wants_names {
@@ -311,7 +315,7 @@ fn render(
                 symbols: Vec::new(),
                 more_symbols: 0,
             });
-            if file.is_source && !facts.names.is_empty() {
+            if file.language.is_some() && !facts.names.is_empty() {
                 named.push((lines.len(), &facts.names, first));
             }
         }

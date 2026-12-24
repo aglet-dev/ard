@@ -358,8 +358,12 @@ fn scan(path: &Path, names: &[String], words: &[Words]) -> Option<Scan> {
         if !holds {
             return Vec::new();
         }
-        let found = find(&parsed.symbols, &Name::new(name, parsed.language), None);
-        found.matches.into_iter().cloned().collect()
+        let query = Name::new(name, parsed.language);
+        let found = find(&parsed.symbols, &query, None).matches.into_iter();
+        // Headings that only start with the name can be in any file.
+        let found =
+            found.filter(|symbol| symbol.kind != Kind::Section || query.matches(&symbol.name));
+        found.cloned().collect()
     });
     Some(Scan {
         path: path.to_path_buf(),
@@ -373,6 +377,10 @@ fn scan(path: &Path, names: &[String], words: &[Words]) -> Option<Scan> {
 fn read(path: &Path) -> Option<Vec<u8>> {
     let is_small = fs::metadata(path).ok()?.len() <= syntax::MAX_BYTES;
     is_small.then(|| fs::read(path).ok()).flatten()
+}
+
+fn is_code(path: &Path) -> bool {
+    Language::of(path).is_some_and(Language::is_code)
 }
 
 /// Applies the rules for one file to what was found in all of them.
@@ -389,10 +397,15 @@ fn select(
         symbols.map(move |symbol| (scan, symbol))
     });
     let mut found: Vec<(&Scan, &Symbol)> = found.collect();
-    // Parts of long functions only count if there is no such symbol anywhere.
-    if found.iter().any(|(_, symbol)| symbol.kind != Kind::Block) {
-        found.retain(|(_, symbol)| symbol.kind != Kind::Block);
-    }
+    // Sections of documents only count if there is no such symbol anywhere, and
+    // parts of long functions if there is no such section either.
+    let class = |symbol: &Symbol| match symbol.kind {
+        Kind::Section => 1,
+        Kind::Block => 2,
+        _ => 0,
+    };
+    let first_class = found.iter().map(|(_, symbol)| class(symbol)).min();
+    found.retain(|(_, symbol)| Some(class(symbol)) == first_class);
     let symbols: Vec<&Symbol> = found.iter().map(|(_, symbol)| *symbol).collect();
     let selected = without_secondary(&symbols);
     let is_selected = |symbol: &Symbol| selected.iter().any(|one| std::ptr::eq(*one, symbol));
@@ -405,7 +418,9 @@ fn select(
         data: Some(MissingData::InTree(Box::new(data))),
     };
     let shown_root = request.root().display();
-    let holding = scans.iter().filter(|scan| scan.holds[index]);
+    let holding = scans
+        .iter()
+        .filter(|scan| scan.holds[index] && scan.language.is_code());
     let nothing = || Candidates {
         path: request.root().to_string_lossy().into_owned(),
         candidates: Vec::new(),
@@ -513,7 +528,8 @@ fn search_args(name: &str, request: &Request) -> Vec<OsString> {
 fn similar(name: &str, files: &[PathBuf], config: &Config) -> Vec<Candidate> {
     let last = name.rsplit([':', '.', '#']).next().unwrap_or(name);
     let wanted = Wanted::new(last);
-    let found = in_parallel(files, |path| {
+    let files: Vec<&PathBuf> = files.iter().filter(|path| is_code(path)).collect();
+    let found = in_parallel(&files, |path| {
         let text = read(path).and_then(|bytes| Some(encoding::decode_bytes(&bytes)?.0));
         let text = text.unwrap_or_default();
         let words = words::similar(&wanted, &text).into_iter();
@@ -549,7 +565,7 @@ fn similar(name: &str, files: &[PathBuf], config: &Config) -> Vec<Candidate> {
             .position(|(_, word, _)| Some(word.as_str()) == last)
     };
     let symbols = in_parallel(&to_parse, |file| {
-        let path = &files[*file];
+        let path = files[*file];
         let text = read(path).and_then(|bytes| Some(encoding::decode_bytes(&bytes)?.0))?;
         let parsed = syntax::parse_text(path, &text).ok()?;
         let named = parsed.symbols.iter();

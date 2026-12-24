@@ -68,7 +68,7 @@ impl Source {
 
 /// What to show for a match in line `n`: the function or type that holds it if
 /// that is not long, else the smallest block of it that does, else the lines
-/// next to the match.
+/// next to the match. In Markdown, always the latter.
 fn part_of(symbols: &[Symbol], n: usize, context: usize, last: usize) -> Part {
     let length = |symbol: &&Symbol| symbol.end - symbol.start;
     let is_short = |symbol: &&Symbol| length(symbol) < LONG;
@@ -96,6 +96,14 @@ fn part_of(symbols: &[Symbol], n: usize, context: usize, last: usize) -> Part {
         end: symbol.end,
         symbol: Some(owner(owned_by)),
     };
+    // Prose is not as closely knit as code: what is near the match will do, and
+    // whole sections would leave no room for the code that is looked for.
+    if shown.kind == Kind::Section {
+        return Part {
+            symbol: Some(owner(shown)),
+            ..Part::window(n, context, last)
+        };
+    }
     if is_short(shown) {
         return part(shown, shown);
     }

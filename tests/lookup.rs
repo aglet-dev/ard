@@ -16,10 +16,18 @@ fn write(dir: &Path, files: &[(&str, &str)]) {
     }
 }
 
-/// Exit code, stdout and stderr, with `/` in paths.
+/// Exit code, stdout and stderr, with `/` in paths and no quotes around them,
+/// which commands have on Windows.
 fn run(dir: &Path, args: &[&str]) -> (i32, String, String) {
     let output = ard(args).current_dir(dir).output().unwrap();
-    let text = |bytes| text(bytes).replace('\\', "/");
+    let text = |bytes| {
+        let text = text(bytes).replace('\\', "/");
+        if cfg!(windows) {
+            text.replace('"', "")
+        } else {
+            text
+        }
+    };
     let code = output.status.code().unwrap();
     (code, text(&output.stdout), text(&output.stderr))
 }
@@ -375,4 +383,22 @@ fn text_in_other_encodings_is_searched() {
         assert_eq!(code, 0, "{error}");
         assert!(out.starts_with(file), "{out}");
     }
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+fn headings_are_found_if_no_code_has_the_name() {
+    let dir = project("lookup_headings");
+    let text = "# Reader\n\n## How to open it\n\nText.\n\n## only\n";
+    write(&dir, &[("README.md", text)]);
+    let (code, out, _) = run(&dir, &["symbol", "How to open it"]);
+    assert_eq!(code, 0);
+    assert!(out.starts_with("README.md:3-5 | section "), "{out}");
+    // Neither ambiguous nor hidden by the document.
+    for name in ["only", "Reader"] {
+        assert!(run(&dir, &["symbol", name]).1.starts_with("src/a.rs:"));
+    }
+    // In a directory, the start of a heading is not enough.
+    assert_eq!(run(&dir, &["symbol", "How to"]).0, 1);
+    assert_eq!(run(&dir, &["symbol", "README.md", "How to"]).0, 0);
 }

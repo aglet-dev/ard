@@ -322,6 +322,7 @@ fn names_are_chosen_by_what_they_tell() {
                 "c.cs",
                 "namespace A.B\n{\n    class Cart\n    {\n        void Add() {}\n    }\n}\n",
             ),
+            ("c2.cs", "namespace A.B;\nclass Shelf { void Add() {} }\n"),
             (
                 "d.rb",
                 "module Shop\n  class Item\n    def price\n    end\n  end\nend\n",
@@ -332,11 +333,12 @@ fn names_are_chosen_by_what_they_tell() {
     let out = run(&dir, &["outline"]);
     assert_eq!(
         out,
-        ". | 6 files, 30 lines\n\
+        ". | 7 files, 32 lines\n\
          Shop.java 5 | Shop{sell, Till}\n\
          a.py 7 | test_a, run\n\
          b.go 4 | Reader{Open}\n\
          c.cs 7 | Cart{Add}\n\
+         c2.cs 2 | Shelf{Add}\n\
          d.rb 6 | Item{price}\n\
          e.min.js 1\n"
     );
@@ -356,6 +358,31 @@ fn names_are_chosen_by_what_they_tell() {
     assert_eq!(out, expected);
 }
 
+#[cfg(feature = "markdown")]
+#[test]
+fn documents_show_their_headings_unless_there_are_many() {
+    let dir = directory("overview_documents");
+    write(
+        &dir,
+        &[
+            (
+                "README.md",
+                "# Title\n\n## Setup\n\n### Linux\n\n## Usage\n",
+            ),
+            ("a.rs", "fn a() {}\n"),
+            ("LICENSE", "x\n"),
+        ],
+    );
+    for n in 0..7 {
+        write(&dir, &[(&format!("notes/{n}.md"), "# One\n")]);
+    }
+    assert_eq!(
+        run(&dir, &["outline"]),
+        ". | 10 files\nREADME.md 7 | Setup{Linux}, Usage\na.rs 1 | a\nothers: LICENSE 1\n\
+         notes/:\nothers: 7 .md\n"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn links_and_unreadable_files_are_shown_as_such() {
@@ -364,16 +391,16 @@ fn links_and_unreadable_files_are_shown_as_such() {
     write(
         &dir,
         &[
-            ("AGENTS.md", "a\n"),
+            ("AGENTS.txt", "a\n"),
             ("src/a.rs", "fn a() {}\n"),
             ("b.rs", "fn b() {}\n"),
         ],
     );
-    symlink("AGENTS.md", dir.join("CLAUDE.md")).unwrap();
+    symlink("AGENTS.txt", dir.join("CLAUDE.md")).unwrap();
     symlink("src", dir.join("link")).unwrap();
     symlink("missing", dir.join("broken")).unwrap();
     let out = run(&dir, &["outline"]);
-    let others = "others: AGENTS.md 1, CLAUDE.md -> AGENTS.md, broken -> missing, link -> src";
+    let others = "others: AGENTS.txt 1, CLAUDE.md -> AGENTS.txt, broken -> missing, link -> src";
     assert!(out.lines().any(|line| line == others), "{out}");
     assert_eq!(out.matches("a.rs").count(), 1);
     // A link that is named itself is followed.

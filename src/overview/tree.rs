@@ -51,9 +51,9 @@ pub struct Directory {
     pub directories: Vec<Self>,
     /// Files in it and below.
     pub total: usize,
-    /// Those of them that have an outline.
+    /// Those of them that are code with an outline.
     pub sources: usize,
-    /// The same by extension, and whether they have an outline.
+    /// The same by extension, and whether they are such code.
     types: BTreeMap<String, (usize, bool)>,
     pub is_secondary: bool,
 }
@@ -63,11 +63,15 @@ pub struct File {
     pub path: PathBuf,
     /// Where a symbolic link leads.
     pub link: Option<PathBuf>,
-    /// `ard outline` knows its language.
-    pub is_source: bool,
+    /// If `ard outline` knows it.
+    pub language: Option<Language>,
 }
 
 impl File {
+    pub fn is_code(&self) -> bool {
+        self.language.is_some_and(Language::is_code)
+    }
+
     pub fn extension(&self) -> &str {
         let extension = self.path.extension();
         extension.and_then(|name| name.to_str()).unwrap_or_default()
@@ -116,7 +120,7 @@ impl Tree {
                 let link = kind.is_symlink().then(|| entry.path().read_link().ok());
                 parent.files.push(File {
                     path: path.to_path_buf(),
-                    is_source: kind.is_file() && Language::supported(path).is_ok(),
+                    language: Language::supported(path).ok().filter(|_| kind.is_file()),
                     link: link.flatten(),
                 });
             }
@@ -147,7 +151,7 @@ impl Directory {
     /// Sums up; what is below has been counted.
     fn count(&mut self) {
         let own = self.files.iter();
-        let own = own.map(|file| (file.extension(), (1, file.is_source)));
+        let own = own.map(|file| (file.extension(), (1, file.is_code())));
         let below = self.directories.iter().flat_map(|below| {
             let types = below.types.iter();
             types.map(|(extension, counted)| (extension.as_str(), *counted))

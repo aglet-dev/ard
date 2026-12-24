@@ -36,8 +36,12 @@ pub fn closest_names<'a>(
     ranked.into_iter().map(|(_, _, name)| name).collect()
 }
 
-/// Shorter names are part of too many others.
-const MIN_PART: usize = 3;
+/// Whether a word of so many characters is worth looking for inside of others.
+/// Shorter ones are part of too many. In Chinese and the like, two characters
+/// can be a word.
+fn is_telling(word: &str, chars: usize) -> bool {
+    chars >= if word.is_ascii() { 3 } else { 2 }
+}
 
 /// A name that others are compared with.
 pub(crate) struct Wanted {
@@ -75,7 +79,7 @@ impl Wanted {
         /// Two edits change up to four letters.
         const MAX_OTHER_LETTERS: u32 = 4;
         let (length, wanted) = (word.len(), self.lower.len());
-        if length + 2 < wanted && (length * 2 < wanted || length < MIN_PART) {
+        if length + 2 < wanted && (length * 2 < wanted || !is_telling(word, length)) {
             return false;
         }
         let letters = letters(word);
@@ -93,7 +97,8 @@ impl Wanted {
         let distance = (apart <= limit)
             .then(|| edit_distance(&self.lower, &name))
             .filter(|distance| *distance <= limit);
-        let is_part = |part: &str, whole: &str, chars| chars >= MIN_PART && whole.contains(part);
+        let is_part =
+            |part: &str, whole: &str, chars| is_telling(part, chars) && whole.contains(part);
         distance.or_else(|| {
             let is_part =
                 is_part(&self.lower, &name, self.chars) || is_part(&name, &self.lower, chars);

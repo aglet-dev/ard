@@ -16,7 +16,7 @@ const MOST_FOR_SOME: (usize, usize) = (3, 5);
 const LARGEST_PART: usize = 6;
 /// Room for the number of lines behind a name.
 const LINES_ROOM: usize = " 1234567".len();
-/// Of more files of one type that ard cannot outline, only the number is given.
+/// Of more files of one type that are not code, only the number is given.
 const MAX_ALIKE: usize = 6;
 
 /// One line of the overview.
@@ -190,19 +190,24 @@ fn push_entries<'a>(directory: &'a Directory, open: &HashSet<&Path>, entries: &m
 
 /// The files of a directory itself.
 fn items_of(directory: &Directory) -> impl Iterator<Item = Item<'_>> {
-    let sources = directory.files.iter().filter(|file| file.is_source);
     let mut alike: BTreeMap<&str, Vec<&File>> = BTreeMap::new();
-    for file in directory.files.iter().filter(|file| !file.is_source) {
+    for file in directory.files.iter().filter(|file| !file.is_code()) {
         alike.entry(file.extension()).or_default().push(file);
     }
     let mut others = Others::default();
+    // Documents that get a line of their own, too.
+    let mut documents = Vec::new();
     for (extension, files) in alike {
         if files.len() > MAX_ALIKE {
             others.groups.push((extension, files.len()));
+        } else if files.iter().all(|file| file.language.is_some()) {
+            documents.extend(files.iter().map(|file| &file.path));
         } else {
             others.files.extend(files);
         }
     }
+    let has_line = move |file: &&File| file.is_code() || documents.contains(&&file.path);
+    let sources = directory.files.iter().filter(has_line);
     others.files.sort_by_key(|file| &file.path);
     let has_others = !others.files.is_empty() || !others.groups.is_empty();
     let others = has_others.then_some(Item::Others(others));
