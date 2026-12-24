@@ -121,10 +121,21 @@ impl Outlines {
         let mut next = Some(innermost);
         while let Some(index) = next {
             let symbol = &version.symbols[index];
+            // A section can be put below a new heading and stay as it is.
+            if symbol.kind == Kind::Section && other.names.contains(&symbol.name) {
+                break;
+            }
             if !is_part(symbol) && !other.names.contains(&symbol.name) {
                 owner = index;
             }
-            next = version.parents[index];
+            next = version.parents[index].filter(|parent| {
+                // The title of a document is not in the names of its sections.
+                // It stands for them only if the whole document is new.
+                let parent = &version.symbols[*parent].name;
+                symbol.kind != Kind::Section
+                    || other.names.is_empty()
+                    || symbol.name.starts_with(&format!("{parent}::"))
+            });
         }
         Some(&version.symbols[owner])
     }
