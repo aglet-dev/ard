@@ -162,6 +162,10 @@ fn a_part_is_read_by_its_path() {
     let out = stdout(&package, &["symbol", "package.json", "publishConfig", "-N"]);
     assert!(out.contains("\n  // The registry.\n"), "{out}");
 
+    let schema = write("a.json", "{ \"$schema\": \"x\" }");
+    let out = stdout(&schema, &["symbol", "a.json", "$schema"]);
+    assert!(out.starts_with("a.json:1 | key $schema\n"), "{out}");
+
     let workflow = write("ci.yml", WORKFLOW);
     for (name, first) in [
         (

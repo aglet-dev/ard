@@ -667,7 +667,11 @@ impl Query {
             path = path.replace(&format!("{quote}]"), "");
         }
         path = normal(&path).replace(".[", "[");
-        let without_root = path.strip_prefix('$').unwrap_or(&path);
+        // `$` alone is the root, and `$schema` a key.
+        let root = path.strip_prefix('$');
+        let without_root = root
+            .filter(|rest| rest.starts_with(['.', '[']))
+            .unwrap_or(&path);
         let is_absolute = without_root.len() < path.len() || path.starts_with('.');
         let path = without_root.trim_start_matches('.').to_owned();
         Self {
