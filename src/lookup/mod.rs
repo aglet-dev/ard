@@ -176,6 +176,9 @@ pub struct Candidate {
     pub truncated_chars: usize,
     #[serde(skip)]
     file: PathBuf,
+    /// Another symbol of the file has the same qualified name.
+    #[serde(skip)]
+    is_overload: bool,
 }
 
 impl Candidate {
@@ -190,6 +193,7 @@ impl Candidate {
             truncated_chars: signature.truncated_chars,
             signature: signature.text.to_owned(),
             file: file.to_path_buf(),
+            is_overload: false,
         }
     }
 
@@ -443,7 +447,15 @@ fn select(
         let shown = primary.iter().skip(request.skip);
         let shown = shown.take(config.max_matches.get());
         let mut budget = Budget::new(config);
-        let candidates = shown.map(|(scan, symbol)| Candidate::of(&scan.path, symbol, config));
+        let candidates = shown.map(|(scan, symbol)| {
+            let is_like = |(other, like): &&(&Scan, &Symbol)| {
+                other.path == scan.path && like.name == symbol.name
+            };
+            Candidate {
+                is_overload: primary.iter().filter(is_like).nth(1).is_some(),
+                ..Candidate::of(&scan.path, symbol, config)
+            }
+        });
         let candidates: Vec<Candidate> = candidates
             .take_while(|one| budget.admit(0, &one.line()).is_some())
             .collect();
@@ -557,18 +569,17 @@ fn similar(name: &str, files: &[PathBuf], config: &Config) -> Vec<Candidate> {
 }
 
 impl Candidate {
+    /// The signature is only there if it takes one to tell symbols apart.
     fn line(&self) -> String {
+        let line = format!("{}\t{} {}", self.place(), self.kind.name(), self.name);
+        if !self.is_overload {
+            return line;
+        }
         let signature = crate::budget::ClippedLine {
             text: &self.signature,
             truncated_chars: self.truncated_chars,
         };
-        let line = format!(
-            "{}\t{} {} | {signature}",
-            self.place(),
-            self.kind.name(),
-            self.name
-        );
-        line.trim_end().to_owned()
+        format!("{line} | {signature}").trim_end().to_owned()
     }
 }
 

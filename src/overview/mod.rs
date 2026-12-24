@@ -38,6 +38,9 @@ const MAX_COUNTED: u64 = 20 * 1024 * 1024;
 const MIN_ROOM: usize = 8;
 /// More bytes per line than in code that was written by hand.
 const MINIFIED: usize = 400;
+/// A line with names gets up to the line limit divided by this. The outline of
+/// the file has the others.
+const LINE_PART: usize = 2;
 /// Between a file and what it defines.
 const SEPARATOR: &str = " | ";
 
@@ -344,7 +347,7 @@ fn add_names(
     let chars = |line: &String| line.chars().count();
     let used: usize = lines.iter().map(|line| chars(line) + 1).sum();
     let room = config.max_chars.get().saturating_sub(used);
-    let longest = config.max_line_len.get();
+    let longest = config.max_line_len.get() / LINE_PART;
     let shown = |limit: usize| -> Vec<Shown> {
         let fit = named.iter().map(|(line, names, _)| {
             let before = chars(&lines[*line]) + SEPARATOR.len();

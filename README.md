@@ -210,7 +210,8 @@ one directory: ard outline src/net
   only the number. A binary file has no number of lines.
 - The overview always fits the budget. In a large tree, some directories only get
   a line that says how much is in them, and names are shortened to a few. Outline
-  such a directory to look into it, or raise `--max-chars`.
+  such a directory to look into it, or raise `--max-chars`. With a small one, such as
+  `--max-chars 2000`, there are fewer names or none, which is enough to see the files.
 - Files that `.gitignore` or `.ignore` exclude and hidden files are left out unless
   `--no-ignore` and `--hidden` ask for them. Symbolic links are listed with where they
   lead, but not followed.
@@ -242,8 +243,8 @@ is no need to search first. A directory can be given, too:
 ```console
 $ ard symbol to_text
 error: 'to_text' is the name of 13 symbols in '.'
-src/diff/mod.rs:1193-1205	method Diff::to_text | pub fn to_text(&self, limits: &Overrides) -> String
-src/diff/mod.rs:1219-1240	method NotFound::to_text | pub fn to_text(&self) -> String
+src/diff/mod.rs:1193-1205	method Diff::to_text
+src/diff/mod.rs:1219-1240	method NotFound::to_text
 ...
 select one: ard symbol src/diff/mod.rs to_text --line 1193
 $ ard symbol src Diff::to_text Overrides

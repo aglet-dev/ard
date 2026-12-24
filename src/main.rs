@@ -117,9 +117,9 @@ enum Command {
         named if there is nothing else. The files of a directory follow a line with its\n\
         path; those that ard cannot parse share the line 'others:'.\n\n\
         A large directory is shortened to fit: 'src/net/ 40 files (38 rs)' stands for a\n\
-        directory that is not listed. Outline that one to look into it, or raise\n\
-        --max-chars. Files that .gitignore or .ignore exclude and hidden files are left\n\
-        out.\n\n\
+        directory that is not listed. Outline that one to look into it. With a larger\n\
+        --max-chars more is listed; a smaller one is enough to see which files there are.\n\
+        Files that .gitignore or .ignore exclude and hidden files are left out.\n\n\
         A file gives one line per symbol: first and last line, kind, qualified name and\n\
         signature. Fields and local variables are not listed. Languages: Rust, Python,\n\
         TypeScript, TSX, JavaScript, JSX, Go, C, C++, Java, C#, Ruby, Kotlin and Swift,\n\

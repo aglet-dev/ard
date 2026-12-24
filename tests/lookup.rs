@@ -87,10 +87,23 @@ fn several_symbols_with_the_name_are_listed() {
     assert_eq!(
         error,
         "error: 'open' is the name of 3 symbols in '.'\n\
-         other/c.py:1-2\tfunction open | def open()\n\
-         src/a.rs:4\tmethod Reader::open | fn open()\n\
-         src/b.rs:4\tmethod Writer::open | fn open()\n\
+         other/c.py:1-2\tfunction open\n\
+         src/a.rs:4\tmethod Reader::open\n\
+         src/b.rs:4\tmethod Writer::open\n\
          select one: ard symbol other/c.py open --line 1\n"
+    );
+    // Overloads differ in nothing but the signature.
+    write(
+        &dir,
+        &[(
+            "A.java",
+            "class A {\n  void go() {}\n  void go(int n) {}\n}\n",
+        )],
+    );
+    let (_, _, error) = run(&dir, &["symbol", "go"]);
+    assert!(
+        error.contains("\nA.java:3\tmethod A::go | void go(int n)\n"),
+        "{error}"
     );
     let (code, json) = run_json(&dir, &["symbol", "src", "open"]);
     assert_eq!((code, &json["error"]["code"]), (3, &json!("ambiguous")));
