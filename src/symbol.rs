@@ -76,6 +76,8 @@ pub struct Choices {
     command: Vec<OsString>,
     #[serde(skip)]
     file: PathBuf,
+    #[serde(skip)]
+    noun: &'static str,
 }
 
 #[derive(Debug)]
@@ -144,12 +146,14 @@ pub(crate) fn one<'a>(
     config: &Config,
 ) -> Result<One<'a>, NotFound> {
     let query = Name::new(name, source.language);
+    let noun = source.language.noun();
     let Found { matches, selected } = find(&source.symbols, &query, line);
     let choices = |candidates: &[&Symbol], suggestions: Vec<String>| {
         let shown = entries(
             candidates.iter().copied(),
             &source.text,
             &mut Budget::new(config),
+            true,
         );
         Some(Box::new(Choices {
             path: path.to_string_lossy().into_owned(),
@@ -161,6 +165,7 @@ pub(crate) fn one<'a>(
             suggestions,
             command: command.to_vec(),
             file: path.to_owned(),
+            noun,
         }))
     };
     let shown_path = path.display();
@@ -169,7 +174,7 @@ pub(crate) fn one<'a>(
         let names = names.filter(|symbol| symbol.kind != Kind::Block);
         let names = names.map(|symbol| symbol.name.as_str());
         let similar = similar::closest_names(query.last(), names, MAX_SUGGESTIONS);
-        let mut message = format!("no symbol '{name}' in '{shown_path}'");
+        let mut message = format!("no {noun} '{name}' in '{shown_path}'");
         if !source.unparsed.is_empty() {
             let lines = source.unparsed.describe();
             message += &format!(", but {lines} could not be parsed, which can hide symbols");
@@ -184,7 +189,7 @@ pub(crate) fn one<'a>(
         return Err(NotFound {
             error: Error::new(
                 ErrorCode::NotFound,
-                format!("no symbol '{name}' in '{shown_path}' holds line {line}"),
+                format!("no {noun} '{name}' in '{shown_path}' holds line {line}"),
             ),
             choices: choices(&matches, Vec::new()),
         });
@@ -197,7 +202,7 @@ pub(crate) fn one<'a>(
                 ErrorCode::Ambiguous,
                 format!(
                     "'{name}' is the name of {} in '{shown_path}'",
-                    plural(selected.len(), "symbol")
+                    plural(selected.len(), noun)
                 ),
             ),
             choices: choices(&selected, Vec::new()),
@@ -229,16 +234,14 @@ pub struct Found<'a> {
 /// Looks among the symbols of one file. `line` selects the innermost symbol
 /// with the name that holds the line.
 pub fn find<'a>(symbols: &'a [Symbol], query: &Name, line: Option<usize>) -> Found<'a> {
-    let mut matches: Vec<&Symbol> = symbols
-        .iter()
-        .filter(|symbol| symbol.kind != Kind::Block && query.matches(&symbol.name))
-        .collect();
+    let whole = symbols.iter().filter(|symbol| symbol.kind != Kind::Block);
+    let mut matches = query.among(whole, |symbol| &symbol.name);
     let holds = |symbol: &&Symbol| line.is_none_or(|line| symbol.holds(line));
     if !matches.iter().any(holds) {
         // The parts of long functions, which the outline lists as well.
         let blocks = symbols.iter();
         let blocks = blocks.filter(|symbol| symbol.kind == Kind::Block);
-        matches.extend(blocks.filter(|block| query.matches(&block.name)));
+        matches.extend(query.among(blocks, |block| &block.name));
     }
     let selected = match line {
         Some(line) => innermost(&matches, line),
@@ -253,6 +256,9 @@ pub struct Name {
     text: String,
     /// Given as `::open`: nothing may stand before it.
     is_absolute: bool,
+    /// How a section of Markdown may be called, if that is what is looked for:
+    /// as given, and without inline markup.
+    titles: Option<[String; 2]>,
 }
 
 impl Name {
@@ -263,14 +269,71 @@ impl Name {
             text = text.replace('#', ".");
         }
         let is_absolute = text.starts_with('.');
+        let mut titles = None;
+        if language.is_markdown() {
+            // A `.` is a part of the heading.
+            name.trim().trim_start_matches("::").clone_into(&mut text);
+            titles = Some([text.clone(), without_markup(&text)]);
+        }
         Self {
             text: text.trim_start_matches('.').to_owned(),
-            is_absolute,
+            is_absolute: is_absolute && (titles.is_none() || name.trim().starts_with("::")),
+            titles,
         }
     }
 
-    /// Whether a symbol of this qualified name is meant.
+    /// Those of the items that are meant, going by their qualified names. Only
+    /// the best matches count: a section can be named in part.
+    pub fn among<T>(&self, items: impl Iterator<Item = T>, name_of: impl Fn(&T) -> &str) -> Vec<T> {
+        let ranked = items.filter_map(|item| Some((self.rank(name_of(&item))?, item)));
+        let ranked: Vec<(usize, T)> = ranked.collect();
+        let best = ranked.iter().map(|(rank, _)| *rank).min();
+        let ranked = ranked.into_iter();
+        let ranked = ranked.filter(|(rank, _)| Some(*rank) == best);
+        ranked.map(|(_, item)| item).collect()
+    }
+
+    /// 0 for the very name. Sections are also found ignoring case, and at last
+    /// by how their headings start, such as `2.3` for `2.3 Names`.
+    fn rank(&self, name: &str) -> Option<usize> {
+        let Some(titles) = &self.titles else {
+            return self.ends(name).then_some(0);
+        };
+        let ranks = titles.iter().filter(|title| !title.is_empty());
+        let ranks = ranks.filter_map(|title| {
+            let is_end = |name: &str, title: &str| {
+                let before = name.strip_suffix(title);
+                before.is_some_and(|before| {
+                    before.is_empty() || (!self.is_absolute && before.ends_with("::"))
+                })
+            };
+            if is_end(name, title) {
+                return Some(0);
+            }
+            let (name, title) = (name.to_lowercase(), title.to_lowercase());
+            if is_end(&name, &title) {
+                return Some(1);
+            }
+            let parts: Vec<&str> = name.split("::").collect();
+            let wanted: Vec<&str> = title.split("::").collect();
+            let fits = if self.is_absolute {
+                parts.len() == wanted.len()
+            } else {
+                parts.len() >= wanted.len()
+            };
+            let mut pairs = parts.iter().rev().zip(wanted.iter().rev());
+            (fits && pairs.all(|(part, wanted)| starts_heading(part, wanted))).then_some(2)
+        });
+        ranks.min()
+    }
+
+    /// Whether a symbol of this qualified name is meant. For sections, see
+    /// `among`.
     pub fn matches(&self, name: &str) -> bool {
+        self.rank(name) == Some(0)
+    }
+
+    fn ends(&self, name: &str) -> bool {
         let name = name.replace("::", ".");
         let before = name.strip_suffix(self.text.as_str());
         !self.text.is_empty()
@@ -281,7 +344,39 @@ impl Name {
 
     /// The part after the last `.`.
     pub fn last(&self) -> &str {
-        self.text.rsplit('.').next().unwrap_or_default()
+        match &self.titles {
+            Some([_, title]) => title.rsplit("::").next().unwrap_or_default(),
+            None => self.text.rsplit('.').next().unwrap_or_default(),
+        }
+    }
+}
+
+/// Each part of a section's name as it is listed, if it was given as it is
+/// written in the file.
+fn without_markup(name: &str) -> String {
+    #[cfg(feature = "markdown")]
+    return name
+        .split("::")
+        .map(crate::markdown::title_of)
+        .collect::<Vec<_>>()
+        .join("::");
+    #[cfg(not(feature = "markdown"))]
+    name.to_owned()
+}
+
+/// Whether a heading starts with these words or this number: `2.3` starts
+/// `2.3 Names` and `[2.3] - 2024`, and neither `2.3.1` nor `2.30`.
+fn starts_heading(heading: &str, start: &str) -> bool {
+    let after = |heading: &str| heading.strip_prefix(start).map(str::to_owned);
+    let rest = after(heading).or_else(|| after(heading.strip_prefix('[')?));
+    let Some(rest) = rest.filter(|_| !start.is_empty()) else {
+        return false;
+    };
+    let mut rest = rest.chars();
+    match rest.next() {
+        Some('.') => rest.next().is_none_or(char::is_whitespace),
+        Some(next) => !next.is_alphanumeric() && !matches!(next, '-' | '_'),
+        None => true,
     }
 }
 
@@ -396,7 +491,13 @@ impl Choices {
         let mut out = String::new();
         push_entries(&mut out, &self.candidates);
         if !self.suggestions.is_empty() {
-            let _ = writeln!(out, "similar: {}", self.suggestions.join(", "));
+            // Headings can hold commas, and quotes make one ready for use.
+            let shown = self.suggestions.iter().map(|name| match self.noun {
+                "section" => command_line(&[name.into()]).unwrap_or_else(|| name.clone()),
+                _ => name.clone(),
+            });
+            let shown: Vec<String> = shown.collect();
+            let _ = writeln!(out, "similar: {}", shown.join(", "));
         }
         if let Some(first) = self.candidates.first()
             && let Some(command) = command_line(&self.select_args(name, first.start))
@@ -410,7 +511,7 @@ impl Choices {
                 0 => String::new(),
                 count => format!("{count} more | "),
             };
-            let _ = writeln!(out, "{left_out}all symbols: {command}");
+            let _ = writeln!(out, "{left_out}all {}s: {command}", self.noun);
         }
         out
     }

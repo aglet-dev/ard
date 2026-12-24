@@ -32,6 +32,7 @@ use crate::reader::{encoding_note, header_path, on_one_line, plural, truncation_
 use crate::resume::{command_line, json_args, operand, shell_word};
 use crate::similar;
 use crate::symbol::Name;
+use crate::syntax::Symbol;
 
 pub use self::vcs::Request;
 
@@ -819,10 +820,15 @@ impl Differ<'_> {
         };
         let language = Language::supported(&change.path)?;
         let wanted = Name::new(name, language);
-        let mut names = outlines.names(|symbol| !is_part(symbol) && wanted.matches(&symbol.name));
-        if names.is_empty() {
-            names = outlines.names(|symbol| wanted.matches(&symbol.name));
+        let names = |is_wanted: fn(&Symbol) -> bool| {
+            let names = outlines.names(is_wanted).into_iter();
+            wanted.among(names, |name| name)
+        };
+        let mut names_found = names(|symbol| !is_part(symbol));
+        if names_found.is_empty() {
+            names_found = names(is_part);
         }
+        let names = names_found;
         // The constructor of a class goes along with the class.
         let outermost = names.iter().filter(|name| {
             !names
