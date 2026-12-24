@@ -26,7 +26,7 @@ Ubuntu 24.04, and has no advantage otherwise.
 On Linux and macOS:
 
 ```sh
-version=0.5.0
+version=0.6.0
 target=x86_64-unknown-linux-musl   # or the one for your Mac
 url=https://github.com/aglet-dev/ard/releases/download/v$version
 curl -fLO "$url/ard-$version-$target.tar.gz"
@@ -38,7 +38,7 @@ mkdir -p ~/.local/bin
 mv "ard-$version-$target/ard" ~/.local/bin/
 ```
 
-On Windows, compare the output of `Get-FileHash ard-0.5.0-x86_64-pc-windows-msvc.zip`
+On Windows, compare the output of `Get-FileHash ard-0.6.0-x86_64-pc-windows-msvc.zip`
 with the line in `SHA256SUMS`, unpack the file and move `ard.exe` to a directory
 on `PATH`.
 
