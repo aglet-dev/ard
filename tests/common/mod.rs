@@ -1,5 +1,7 @@
 #![allow(dead_code, reason = "no test file uses all of it")]
 
+pub mod repo;
+
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 

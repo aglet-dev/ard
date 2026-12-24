@@ -412,3 +412,33 @@ fn a_signal_ends_an_endless_stream_with_what_was_read() {
     );
     assert_eq!(text(&output.stdout), expected);
 }
+
+#[test]
+fn a_log_can_be_read_as_it_was_in_a_commit() {
+    let dir = directory("log_in_a_commit");
+    fs::write(dir.join("a.log"), test_run()).unwrap();
+    let git = |args: &[&str]| {
+        let mut command = Command::new("git");
+        command
+            .current_dir(&dir)
+            .args(["-c", "user.name=a", "-c", "user.email=a@b.c"]);
+        assert!(
+            command.args(args).output().unwrap().status.success(),
+            "{args:?}"
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["add", "a.log"]);
+    git(&["commit", "-qm", "log"]);
+    fs::write(dir.join("a.log"), "new\n").unwrap();
+    for args in [
+        &["HEAD:a.log", "--log"][..],
+        &["read", "a.log", "-r", "HEAD", "--log"],
+    ] {
+        let output = ard(args).current_dir(&dir).output().unwrap();
+        let out = shown(&output);
+        assert!(out.starts_with("HEAD:a.log: "), "{out}");
+        assert!(out.contains("\n1202\t  left: 1\n"), "{out}");
+        assert!(out.contains("\nnext: ard read "), "{out}");
+    }
+}

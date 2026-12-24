@@ -14,6 +14,7 @@ use encoding_rs::Decoder;
 use serde::Serialize;
 
 use crate::config::{Config, Overrides};
+use crate::content::Content;
 use crate::encoding;
 use crate::model::{Envelope, Error, ErrorCode};
 use crate::places::Place;
@@ -81,7 +82,7 @@ pub struct LeftOut {
 /// Reads a saved log.
 pub fn read_file(path: &Path, config: &Config) -> Result<Digest, Error> {
     let failed = |error| reader::cannot_read(path, &error);
-    let mut file = reader::open(path).map_err(failed)?;
+    let mut file = Content::open(path)?;
     let Some(mut encoding) = encoding::sniff(&mut file).map_err(failed)? else {
         return Err(reader::binary(path));
     };

@@ -11,6 +11,7 @@ use ard::config::{self, Config, OnInvalid, Overrides};
 use ard::diff;
 use ard::digest;
 use ard::files::Filter;
+use ard::history::{blame, log, version};
 use ard::lookup::{self, Request};
 use ard::model::{Envelope, Error, ErrorCode, ExitCode};
 use ard::outlines;
@@ -22,8 +23,8 @@ use ard::similar;
 use ard::symbol::{self, NotFound};
 use clap::{CommandFactory, Parser};
 
-const COMMANDS: [&str; 9] = [
-    "read", "outline", "symbol", "search", "diff", "shims", "exec", "env", "help",
+const COMMANDS: [&str; 11] = [
+    "read", "outline", "symbol", "search", "diff", "log", "blame", "shims", "exec", "env", "help",
 ];
 
 /// Leads the calls that the files in a shim directory make. Not documented,
@@ -66,8 +67,12 @@ const PLANNED: [&str; 2] = ["batch", "mcp"];
           ard read a.rs:10-40,80-95 b.rs c.rs:200-   read several places at once\n  \
           ard read a.pdf:3-5         read pages of a PDF; Jupyter notebooks work, too\n  \
           ard diff                   see what changed in a git or jj repository\n  \
+          ard log [FILE [NAME]]      list the commits that changed a file or function\n  \
+          ard blame FILE[:LINES]     see which commit each line is from\n  \
           COMMAND 2>&1 | ard         see the start, the end and the errors of long output\n  \
           ard read FILE --log        the same for a saved log\n\n\
+        'read', 'outline', 'symbol' and 'blame' also take a file as it was in a commit,\n\
+        written as in git: ard read HEAD~3:src/a.rs, ard symbol v1.0:src/a.rs NAME.\n\n\
         Start with 'ard outline' in a directory that you do not know, instead of ls, find\n\
         or wc. If you know a name, 'ard symbol' finds its definition without a search.\n\n\
         One command for several places is shorter than several commands. Use -W for a name\n\
@@ -127,6 +132,8 @@ enum Command {
         Of a PDF, the text is shown page by page, without line numbers. Pages take the\n\
         place of lines: 'ard read a.pdf:3-5' reads pages 3 to 5. Pages that are only\n\
         images, such as scans, have no text to show, which is said in their place.\n\n\
+        HEAD~3:src/a.rs is the file as it was in that commit, and :src/a.rs as it is\n\
+        staged. In jj, use -r, which holds for all files that are given.\n\n\
         With --log, and for 'COMMAND 2>&1 | ard' or 'ard -', a text that does not fit the\n\
         budget is shown by its start, its end and the lines that look like errors, with\n\
         what belongs to them. Lines such as '[ard: lines 19-400 left out: 2 errors]' stand\n\
@@ -175,6 +182,9 @@ enum Command {
 
         #[command(flatten)]
         filter: FilterArgs,
+
+        #[command(flatten)]
+        at: At,
     },
 
     /// Print functions, types and other symbols by name
@@ -219,6 +229,9 @@ enum Command {
 
         #[command(flatten)]
         filter: FilterArgs,
+
+        #[command(flatten)]
+        at: At,
     },
 
     /// Find lines that match a regular expression
@@ -268,6 +281,30 @@ enum Command {
         Nothing is changed in the repository. The output is no patch: to apply or save a\n\
         change, use 'git diff' itself.")]
     Diff(DiffArgs),
+
+    /// List the commits of a repository, a file or a function
+    #[command(after_help = "\
+        Newest first, each with its short name, date and subject:\n  \
+          ard log                   the last 20 commits\n  \
+          ard log src/a.rs          those that changed a file, also under older names\n  \
+          ard log src/a.rs open     those that changed the lines of one function or type\n  \
+          ard log v1.0..v1.1 src    those of a range that changed something in a directory\n\n\
+        The names can be used in other commands: 'ard diff 1a2b3c4^ 1a2b3c4' shows what a\n\
+        commit changed, 'ard read 1a2b3c4:src/a.rs' the file as it was then. Above\n\
+        'renamed from', use the new name of the file, and the old one below.\n\n\
+        In jj, use -r for revisions, as in 'jj log'. In a repository of both, git answers\n\
+        unless -r is given. The addresses of authors are never printed.")]
+    Log(LogArgs),
+
+    /// Show which commit last changed each line of a file
+    #[command(after_help = "\
+        Lines in a row that are from the same commit take one line, without the code:\n  \
+          ard blame src/a.rs:10-40        some lines of a file\n  \
+          ard blame src/a.rs open         one function or type\n  \
+          ard blame 1a2b3c4^:src/a.rs     before commit 1a2b3c4\n\n\
+        A commit is told once, and only its name is repeated after that. For everything\n\
+        that happened to a function, use 'ard log FILE NAME'.")]
+    Blame(BlameArgs),
 
     /// Create stand-ins for sed, cat, head, tail and grep
     #[command(after_help = "\
@@ -346,6 +383,82 @@ struct ReadArgs {
     /// Show the JSON of a notebook as it is in the file
     #[arg(long)]
     raw: bool,
+
+    #[command(flatten)]
+    at: At,
+}
+
+#[derive(clap::Args)]
+struct At {
+    /// Read the file as it was in this revision of git or jj
+    #[arg(short = 'r', long = "revision", value_name = "REVISION")]
+    revision: Option<String>,
+}
+
+impl At {
+    fn file(&self, file: &Path) -> Result<PathBuf, Error> {
+        match &self.revision {
+            Some(revision) => version::at(revision, file),
+            None => Ok(places::undo_git_bash(file.as_os_str()).into()),
+        }
+    }
+
+    /// Without files, commands look at the current directory, which can only be
+    /// done as it is now.
+    fn files(&self, files: &[PathBuf]) -> Result<Vec<PathBuf>, Error> {
+        if self.revision.is_some() && files.is_empty() {
+            return Err(Error::new(ErrorCode::Usage, "-r needs the name of a file"));
+        }
+        files.iter().map(|file| self.file(file)).collect()
+    }
+}
+
+#[derive(clap::Args)]
+struct LogArgs {
+    /// A revision or range of git, then a file, then a name in it; each may be left out
+    #[arg(value_name = "REVISION|FILE|NAME")]
+    args: Vec<OsString>,
+
+    /// A file, and a name in it
+    #[arg(last = true, value_name = "FILE")]
+    operands: Vec<OsString>,
+
+    /// In jj, the revisions to list [default: ::@]
+    #[arg(short, long, value_name = "REVSET")]
+    revisions: Option<String>,
+
+    /// Of several symbols with the name, take the innermost one that holds line N
+    #[arg(long, value_name = "N", value_parser = config::parse_limit)]
+    line: Option<NonZeroUsize>,
+
+    /// Print whole messages, and authors
+    #[arg(long)]
+    full: bool,
+
+    /// Commits to list [default: 20]
+    #[arg(short = 'n', value_name = "LIMIT", value_parser = config::parse_limit)]
+    limit: Option<NonZeroUsize>,
+
+    /// Pass over the first N commits
+    #[arg(long, value_name = "N", default_value_t = 0, hide_default_value = true)]
+    skip: usize,
+}
+
+#[derive(clap::Args)]
+struct BlameArgs {
+    /// A file, with the lines to look at if not all, as in a.rs:10-40,80-95
+    #[arg(value_name = "FILE[:LINES]")]
+    file: OsString,
+
+    /// Name of a function or type, instead of lines
+    name: Option<String>,
+
+    /// Of several symbols with the name, take the innermost one that holds line N
+    #[arg(long, value_name = "N", value_parser = config::parse_limit)]
+    line: Option<NonZeroUsize>,
+
+    #[command(flatten)]
+    at: At,
 }
 
 /// Which files of a directory to take.
@@ -508,7 +621,16 @@ impl ReadArgs {
     }
 
     fn places(&self) -> Result<Vec<Place>, Error> {
-        let mut places: Vec<Place> = self.files.iter().map(|arg| Place::parse(arg)).collect();
+        let mut places: Vec<Place> = self
+            .files
+            .iter()
+            .map(|arg| Place::parse(&places::undo_git_bash(arg)))
+            .collect();
+        if self.at.revision.is_some() {
+            for place in &mut places {
+                place.path = self.at.file(&place.path)?;
+            }
+        }
         if self.start.or(self.end).or(self.limit).is_none() {
             return Ok(places);
         }
@@ -621,10 +743,11 @@ fn run(cli: &Cli, name: Option<&'static str>) -> Result<Output, Failure> {
         line,
         skip,
         filter,
+        at,
         ..
     } = &cli.command
     {
-        let request = Request::parse(args).map_err(|error| Failure::new(name, error))?;
+        let request = symbol_request(args, at).map_err(|error| Failure::new(name, error))?;
         let request = Request {
             line: line.map(NonZeroUsize::get),
             skip: *skip,
@@ -636,6 +759,12 @@ fn run(cli: &Cli, name: Option<&'static str>) -> Result<Output, Failure> {
             _ => print_symbols(cli, &request),
         };
     }
+    if let Command::Log(args) = &cli.command {
+        return print_history(cli, args).map(Output::from);
+    }
+    if let Command::Blame(args) = &cli.command {
+        return print_blame(cli, args).map(Output::from);
+    }
     if let Command::Diff(args) = &cli.command {
         return print_diff(cli, args).map(Output::from);
     }
@@ -645,17 +774,32 @@ fn run(cli: &Cli, name: Option<&'static str>) -> Result<Output, Failure> {
             paths,
             skip,
             filter,
-        } => print_outlines(
-            cli,
-            &outlines::Request {
-                paths: paths.clone(),
+            at,
+        } => at.files(paths).and_then(|paths| {
+            let request = outlines::Request {
+                paths,
                 skip: *skip,
                 filter: filter.filter(),
-            },
-        ),
+            };
+            print_outlines(cli, &request)
+        }),
         _ => answer(cli).map(Output::from),
     };
     output.map_err(|error| Failure::new(name, error))
+}
+
+/// `[PATH] NAME...`, where the path can be a version of a file.
+fn symbol_request(args: &[OsString], at: &At) -> Result<Request, Error> {
+    let mut args = args.to_vec();
+    if let [first, _, ..] = &mut args[..] {
+        *first = places::undo_git_bash(first);
+    }
+    let mut request = Request::parse(&args)?;
+    if at.revision.is_some() {
+        let files: Vec<PathBuf> = request.path.into_iter().collect();
+        request.path = at.files(&files)?.pop();
+    }
+    Ok(request)
 }
 
 fn print_places(cli: &Cli, args: &ReadArgs) -> Result<Output, Error> {
@@ -721,9 +865,12 @@ fn print_log(
     let [file] = &args.files[..] else {
         return usage("a log is read by itself: give one file, or '-' for standard input");
     };
-    let path = (file != "-").then_some(Path::new(file));
+    let path = (file != "-").then(|| args.at.file(Path::new(file)));
+    let path = path.transpose()?;
+    let path = path.as_deref();
     let digest = match path {
         Some(path) => digest::read_file(path, config)?,
+        None if args.at.revision.is_some() => return usage("-r needs the name of a file"),
         None if args.start.or(args.end).or(args.limit).is_some() => {
             return usage(
                 "standard input is read once and as a whole; save the output to a file to read \
@@ -779,18 +926,68 @@ fn print_symbol(
     match result {
         Ok(extract) if cli.json => Ok(json_line(&extract.to_envelope(file, &limits))),
         Ok(extract) => Ok(extract.to_text(file, &limits).into()),
-        Err(NotFound { error, choices }) => {
-            let report = choices.map(|choices| {
-                if cli.json {
-                    choices.to_envelope(error.clone(), file).to_json() + "\n"
-                } else {
-                    format!("error: {error}\n{}", choices.to_text(file, name))
-                }
-            });
-            Err(Failure {
-                report,
-                ..Failure::new(Some("symbol"), error)
-            })
+        Err(not_found) => Err(with_choices(cli, "symbol", not_found, name)),
+    }
+}
+
+fn with_choices(cli: &Cli, command: &'static str, not_found: NotFound, name: &str) -> Failure {
+    let NotFound { error, choices } = not_found;
+    let report = choices.map(|choices| {
+        if cli.json {
+            choices.to_envelope(command, error.clone()).to_json() + "\n"
+        } else {
+            format!("error: {error}\n{}", choices.to_text(name))
+        }
+    });
+    Failure {
+        report,
+        ..Failure::new(Some(command), error)
+    }
+}
+
+fn print_history(cli: &Cli, args: &LogArgs) -> Result<Vec<u8>, Failure> {
+    let limits = cli.limits();
+    let query = log::Query {
+        args: args.args.clone(),
+        operands: args.operands.clone(),
+        revisions: args.revisions.clone(),
+        line: args.line.map(NonZeroUsize::get),
+        full: args.full,
+        limit: args.limit.map(NonZeroUsize::get),
+        skip: args.skip,
+    };
+    let result = cli.config().map_err(NotFound::from);
+    match result.and_then(|config| log::log(&query, &config)) {
+        Ok(log) if cli.json => Ok(json_line(&log.to_envelope(&limits))),
+        Ok(log) => Ok(log.to_text(&limits).into()),
+        Err(not_found) => {
+            // Only a name can lead to a choice, and it comes last.
+            let name = args.args.iter().chain(&args.operands).next_back();
+            let name = name.map(|name| name.to_string_lossy()).unwrap_or_default();
+            Err(with_choices(cli, "log", not_found, &name))
+        }
+    }
+}
+
+fn print_blame(cli: &Cli, args: &BlameArgs) -> Result<Vec<u8>, Failure> {
+    let limits = cli.limits();
+    let mut place = Place::parse(&places::undo_git_bash(&args.file));
+    place.path = args
+        .at
+        .file(&place.path)
+        .map_err(|error| Failure::new(Some("blame"), error))?;
+    let query = blame::Query {
+        place,
+        name: args.name.clone(),
+        line: args.line.map(NonZeroUsize::get),
+    };
+    let result = cli.config().map_err(NotFound::from);
+    match result.and_then(|config| blame::blame(&query, &config)) {
+        Ok(blame) if cli.json => Ok(json_line(&blame.to_envelope(&limits))),
+        Ok(blame) => Ok(blame.to_text(&limits).into()),
+        Err(not_found) => {
+            let name = args.name.as_deref().unwrap_or_default();
+            Err(with_choices(cli, "blame", not_found, name))
         }
     }
 }
@@ -846,9 +1043,12 @@ fn print_diff(cli: &Cli, args: &DiffArgs) -> Result<Vec<u8>, Failure> {
 fn answer(cli: &Cli) -> Result<Vec<u8>, Error> {
     let limits = cli.limits();
     match &cli.command {
-        Command::Read(_) | Command::Outline { .. } | Command::Symbol { .. } | Command::Diff(_) => {
-            unreachable!("run() handles it")
-        }
+        Command::Read(_)
+        | Command::Outline { .. }
+        | Command::Symbol { .. }
+        | Command::Diff(_)
+        | Command::Log(_)
+        | Command::Blame(_) => unreachable!("run() handles it"),
         Command::Search(args) => {
             let limits = Overrides {
                 max_matches: args.max_matches,

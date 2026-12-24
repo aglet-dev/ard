@@ -9,13 +9,14 @@ use serde::Serialize;
 
 use crate::budget::{Budget, elide_middle};
 use crate::config::{Config, Overrides};
+use crate::content::Content;
 use crate::errors::{Lines, Unparsed};
 use crate::language::Language;
 use crate::model::{Envelope, Error, ErrorCode};
 use crate::outline::{Entry, entries, push_entries};
 use crate::reader::{self, ReadData, Reading, Span, encoding_cell, header_path};
 use crate::reader::{line_range, plural, push_end_of_code, truncation_note};
-use crate::resume::{command_line, json_args, outline_args, part_args, symbol_args};
+use crate::resume::{command_line, json_args, operand, outline_args};
 use crate::similar;
 use crate::syntax::{self, Kind, Outline, Structure, Symbol};
 
@@ -119,6 +120,11 @@ pub struct Choices {
     left_out: usize,
     #[serde(skip)]
     noun: &'static str,
+    /// The command that was run, up to the name. Selects a candidate, too.
+    #[serde(skip)]
+    command: Vec<OsString>,
+    #[serde(skip)]
+    file: PathBuf,
 }
 
 #[derive(Debug)]
@@ -126,6 +132,17 @@ pub struct NotFound {
     pub error: Error,
     /// `None` if the file could not be searched.
     pub choices: Option<Box<Choices>>,
+}
+
+impl NotFound {
+    /// Lets candidates be selected with another command than `ard symbol`.
+    /// `command` is what was run, up to the name.
+    pub(crate) fn of_command(mut self, command: &[OsString]) -> Self {
+        if let Some(choices) = &mut self.choices {
+            choices.command = command.to_vec();
+        }
+        self
+    }
 }
 
 impl From<Error> for NotFound {
@@ -144,9 +161,10 @@ pub fn symbol(
     line: Option<usize>,
     config: &Config,
 ) -> Result<Extract, NotFound> {
-    let source = syntax::parse(path)?;
+    let mut content = Content::open(path)?;
+    let source = syntax::parse_content(path, &mut content)?;
     let pick = pick(&source, path, name, line, config)?;
-    let (extract, _) = pick.read(Budget::new(config), config)?;
+    let (extract, _) = pick.read_open(&mut content, Budget::new(config), config)?;
     Ok(extract)
 }
 
@@ -192,6 +210,8 @@ pub(crate) fn pick(
             candidates: shown,
             suggestions,
             noun,
+            command: vec!["ard".into(), "symbol".into(), operand(path)],
+            file: path.to_path_buf(),
         }))
     };
     let shown_path = path.display();
@@ -291,11 +311,27 @@ impl Pick {
 
     /// Reads the symbol, and returns what is left of the budget as well.
     pub(crate) fn read(self, budget: Budget, config: &Config) -> Result<(Extract, Budget), Error> {
+        let mut content = Content::open(&self.path)?;
+        self.read_open(&mut content, budget, config)
+    }
+
+    /// The same for a file that is open already.
+    fn read_open(
+        self,
+        content: &mut Content,
+        budget: Budget,
+        config: &Config,
+    ) -> Result<(Extract, Budget), Error> {
         let (reading, budget) = match self.symbol.columns {
-            Some(Columns { start, end }) => {
-                reader::read_columns(&self.path, self.symbol.start, start..=end, budget, config)?
-            }
-            None => reader::read_spans(&self.path, &[self.span()], budget, config)?,
+            Some(Columns { start, end }) => reader::read_columns(
+                &self.path,
+                content,
+                self.symbol.start,
+                start..=end,
+                budget,
+                config,
+            )?,
+            None => reader::read_open(&self.path, content, &[self.span()], budget, config)?,
         };
         let extract = Extract {
             pick: self,
@@ -618,8 +654,21 @@ impl From<Extract> for SymbolData {
 }
 
 impl Choices {
+    /// Selects one of several symbols with the same name.
+    fn select_args(&self, entry: &Entry, name: &str) -> Vec<OsString> {
+        let mut args = self.command.clone();
+        if entry.kind.is_data() {
+            // The whole path of a part is enough.
+            args.push(entry.name.as_str().into());
+        } else {
+            args.extend([name.into(), "--line".into()]);
+            args.push(entry.start.to_string().into());
+        }
+        args
+    }
+
     /// What follows the error message in text output.
-    pub fn to_text(&self, path: &Path, name: &str) -> String {
+    pub fn to_text(&self, name: &str) -> String {
         let mut out = String::new();
         push_entries(&mut out, &self.candidates);
         if !self.suggestions.is_empty() {
@@ -632,15 +681,12 @@ impl Choices {
             let _ = writeln!(out, "similar: {}", shown.join(", "));
         }
         if let Some(first) = self.candidates.first()
-            && let Some(command) = command_line(&match first.kind.is_data() {
-                true => part_args(path, &first.name),
-                false => symbol_args(path, name, first.start),
-            })
+            && let Some(command) = command_line(&self.select_args(first, name))
         {
             let _ = writeln!(out, "select one: {command}");
         }
         if (self.left_out > 0 || self.candidates.is_empty())
-            && let Some(command) = command_line(&outline_args(path))
+            && let Some(command) = command_line(&outline_args(&self.file))
         {
             let left_out = match self.left_out {
                 0 => String::new(),
@@ -651,11 +697,12 @@ impl Choices {
         out
     }
 
-    pub fn to_envelope(self, error: Error, path: &Path) -> Envelope<Self> {
+    pub fn to_envelope(self, command: &'static str, error: Error) -> Envelope<Self> {
         let is_truncated = self.left_out > 0;
-        let envelope = Envelope::failure_with("symbol", error, self);
+        let outline = outline_args(&self.file);
+        let envelope = Envelope::failure_with(command, error, self);
         if is_truncated {
-            envelope.truncated(json_args(&outline_args(path)))
+            envelope.truncated(json_args(&outline))
         } else {
             envelope
         }

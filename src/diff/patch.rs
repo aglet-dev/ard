@@ -313,7 +313,7 @@ fn read_path(bytes: &[u8], is_quoted: bool) -> PathBuf {
 }
 
 /// Undoes the C-style quotes of Git. Returns other text as it is.
-fn unquote(text: &[u8]) -> Vec<u8> {
+pub fn unquote(text: &[u8]) -> Vec<u8> {
     let inner = text.strip_prefix(b"\"");
     let Some(inner) = inner.and_then(|inner| inner.strip_suffix(b"\"")) else {
         return text.to_vec();
