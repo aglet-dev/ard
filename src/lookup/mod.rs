@@ -79,6 +79,20 @@ impl Request {
                 if looks_like_path(first) || fs::metadata(first).is_ok() {
                     (Some(PathBuf::from(first)), rest)
                 } else {
+                    // The order in which grep takes them.
+                    let is_path =
+                        |arg: &OsString| looks_like_path(arg) && fs::metadata(arg).is_ok();
+                    if let [names @ .., last] = args
+                        && is_path(last)
+                    {
+                        let mut message = "the path comes before the names".to_owned();
+                        let command = ["ard".into(), "symbol".into(), operand(Path::new(last))];
+                        let command = [&command, names].concat();
+                        if let Some(command) = command_line(&command) {
+                            message += &format!(": {command}");
+                        }
+                        return Err(usage(message));
+                    }
                     (None, args)
                 }
             }
