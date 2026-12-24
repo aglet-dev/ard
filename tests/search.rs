@@ -6,6 +6,9 @@ use std::fs;
 use std::path::Path;
 use std::process::Output;
 
+#[path = "common/shell.rs"]
+mod shell;
+
 use common::{ard, directory, json_error, text};
 use serde_json::{Value, json};
 
@@ -925,4 +928,332 @@ fn several_paths_are_searched_in_their_order() {
     assert!(shown.contains("\nthis could not be read: cannot read 'gone': "));
     let error = json_error(&run(&dir, &["absent", "gone", "a", "--json"]), "io");
     assert!(error["error"]["message"].as_str().unwrap().contains("gone"));
+}
+
+/// Files with a match on several levels, some of them ignored or hidden.
+fn mixed(dir: &Path) {
+    write(dir, ".gitignore", "*.log\n/build/\n");
+    for name in [
+        "a.rs",
+        "b.py",
+        "lib/c.rs",
+        "src/d.rs",
+        "src/gen/e.rs",
+        "src/gen/f.ts",
+        "trace.log",
+        "build/g.rs",
+        ".env",
+        ".ci/h.yml",
+    ] {
+        write(dir, name, "hit\nother\nhit hit\n");
+    }
+    write(dir, "none.rs", "other\n");
+    write(dir, "one.txt", "Hit\nzip|\n");
+}
+
+#[test]
+fn files_are_listed_without_lines_or_with_their_number_of_matches() {
+    let dir = directory("search_list");
+    mixed(&dir);
+    assert_eq!(
+        stdout(&dir, &["hit", "-l"]),
+        "12 matches in 6 files\n\
+         a.rs\n\
+         b.py\n\
+         lib/c.rs\n\
+         src/d.rs\n\
+         src/gen/e.rs\n\
+         src/gen/f.ts\n"
+    );
+    // Lines are counted, as with grep, and what is about lines has no effect.
+    let counts = "5 matches in 3 files\n\
+                  lib/c.rs:2\n\
+                  a.rs:2\n\
+                  one.txt:1\n";
+    let args = ["HIT", "-i", "-c", "lib", "a.rs", "one.txt"];
+    assert_eq!(stdout(&dir, &args), counts);
+    for more in [&["-W"][..], &["-C", "3"], &["-l"], &["--max-line-len", "2"]] {
+        assert_eq!(stdout(&dir, &[&args, more].concat()), counts, "{more:?}");
+    }
+    let long = ["hit", "a.rs", "--count", "--files-with-matches"];
+    assert_eq!(stdout(&dir, &long), "2 matches in 1 file\na.rs:2\n");
+    assert_eq!(
+        stdout(&dir, &["zip|", "-F", "-l"]),
+        "1 match in 1 file\none.txt\n"
+    );
+    assert_eq!(
+        no_match(&dir, &["absent", "a.rs", "-c"]),
+        "error: no match for 'absent'\n"
+    );
+}
+
+#[test]
+fn a_list_of_files_goes_on_where_it_stopped() {
+    let dir = directory("search_list_next");
+    let expected = scattered(&dir);
+    let mut files: Vec<&str> = expected.iter().map(|(path, ..)| path.as_str()).collect();
+    files.dedup();
+    // The limit of 20 is for lines.
+    assert!(files.len() > 20);
+    let all = search_json(&dir, &["hit", "-c"]);
+    assert_eq!(paths(&all), files);
+    for file in all["data"]["files"].as_array().unwrap() {
+        let is_in = |(path, ..): &&(String, u64, String)| file["path"] == **path;
+        assert_eq!(file["matches"], expected.iter().filter(is_in).count());
+    }
+    for args in [
+        &["hit", "-l", "-m", "1"][..],
+        &["hit", "-c", "-m", "7", "-W", "-C", "2"],
+        &["hit", "-l", "--max-chars", "60"],
+        &["hit", ".", "-c", "--max-chars", "1", "-g", "!*.absent"],
+    ] {
+        let results = follow(&dir, args);
+        let listed: Vec<&str> = results.iter().flat_map(paths).collect();
+        assert_eq!(listed, files, "{args:?}");
+        for (index, result) in results.iter().enumerate() {
+            let data = &result["data"];
+            let before: usize = results[..index].iter().map(|r| paths(r).len()).sum();
+            let left = files.len() - before - paths(result).len();
+            assert_eq!(data["first_file"], before + 1);
+            assert_eq!(data["remaining_files"], left);
+            assert_eq!(data["more"], left > 0);
+            assert_eq!(data["total_files"], files.len());
+            assert_eq!(data["total_matches"], expected.len());
+            assert_eq!(result["truncated"], left > 0);
+            assert_eq!(result["next"].is_null(), left == 0);
+        }
+    }
+    // The environment limits lines only.
+    let mut command = ard(&["search", "hit", "-l"]);
+    let output = command.current_dir(&dir).env("ARD_MAX_MATCHES", "1");
+    let output = output.output().unwrap();
+    assert_eq!(text(&output.stdout).lines().count(), files.len() + 1);
+
+    // Text stops at the same file as JSON, within the budget.
+    let args = ["hit", "-c", "--max-chars", "60"];
+    let shown = stdout(&dir, &args);
+    let lines: Vec<&str> = shown.lines().collect();
+    let body = &lines[1..lines.len() - 1];
+    assert_eq!(body.len(), paths(&search_json(&dir, &args)).len());
+    assert!(
+        body.iter()
+            .map(|line| line.chars().count() + 1)
+            .sum::<usize>()
+            <= 60
+    );
+}
+
+#[test]
+fn the_first_line_of_a_list_tells_how_much_is_left() {
+    let dir = directory("search_list_header");
+    mixed(&dir);
+    assert_eq!(
+        stdout(&dir, &["hit", "src", "lib", "-l", "-m", "1"]),
+        "file 1 of 4 with 8 matches | truncated\n\
+         src/d.rs\n\
+         next: ard search hit src lib -l -m 1 --skip 1\n"
+    );
+    assert_eq!(
+        stdout(&dir, &["hit", "src", "lib", "-c", "--skip", "2"]),
+        "files 3-4 of 4 with 8 matches\n\
+         src/gen/f.ts:2\n\
+         lib/c.rs:2\n"
+    );
+    let error = json_error(&run(&dir, &["hit", "-l", "--skip", "6", "--json"]), "usage");
+    assert_eq!(
+        error["error"]["message"],
+        "cannot skip 6: there are only 6 files with a match"
+    );
+    let shown = stdout(&dir, &["hit", "gone", "lib", "a.rs", "-l", "-m", "1"]);
+    let header = "file 1 of at least 2 with at least 4 matches | truncated\n";
+    assert!(shown.starts_with(header), "{shown}");
+    assert!(shown.contains("\nthis could not be read: cannot read 'gone': "));
+}
+
+#[test]
+fn json_lists_files_with_their_number_of_matches() {
+    let dir = directory("search_list_json");
+    mixed(&dir);
+    let args = ["hit", "-l", "-m", "1", "-g", "*.{rs,py}"];
+    let json = json!({
+        "schema": 1,
+        "ok": true,
+        "command": "search",
+        "data": {
+            "pattern": "hit",
+            "path": ".",
+            "paths": ["."],
+            "first_file": 1,
+            "more": true,
+            "remaining_files": 4,
+            "total_matches": 10,
+            "total_files": 5,
+            "unreadable": 0,
+            "files": [{ "path": "a.rs", "matches": 2 }]
+        },
+        "truncated": true,
+        "next": [
+            "ard", "search", "hit", "-l", "-m", "1", "--skip", "1", "-g", "*.{rs,py}"
+        ],
+        "error": null
+    });
+    assert_eq!(search_json(&dir, &args), json);
+}
+
+#[test]
+fn globs_choose_the_files_to_search() {
+    let dir = directory("search_globs");
+    mixed(&dir);
+    let found = |args: &[&str]| -> Vec<String> {
+        let json = search_json(&dir, &[&["hit", "-l"], args].concat());
+        paths(&json).into_iter().map(str::to_owned).collect()
+    };
+    let rust = ["a.rs", "lib/c.rs", "src/d.rs", "src/gen/e.rs"];
+    assert_eq!(found(&["-g", "*.rs"]), rust);
+    assert_eq!(found(&["--glob=*.rs", "-g", "!gen"]), rust[..3]);
+    assert_eq!(found(&["-g", "src", "-g", "!src/gen"]), ["src/d.rs"]);
+    assert_eq!(found(&["src", "-g", "gen/*.ts"]), ["src/gen/f.ts"]);
+    let absolute = dir.join("src");
+    let found_there = found(&[absolute.to_str().unwrap(), "-g", "src/*.rs"]);
+    assert_eq!(found_there.len(), 1, "{found_there:?}");
+    // It narrows a search, and never widens it.
+    assert_eq!(found(&["-g", "*.rs", "--no-ignore"]).len(), 5);
+    assert_eq!(
+        found(&["-g", ".*", "-g", "*.py", "--hidden"]),
+        [".env", "b.py"]
+    );
+    // A file or directory that is named is searched.
+    assert_eq!(found(&["b.py", "lib", "-g", "*.ts", "-g", "c.*"]).len(), 2);
+    assert_eq!(found(&["src/gen", "-g", "!gen"]).len(), 2);
+
+    // Lines as well, with a command that goes on the same way.
+    assert_eq!(
+        stdout(&dir, &["hit", "-g", "*.rs", "-g", "!it's", "-m", "7"])
+            .lines()
+            .last(),
+        Some(if cfg!(windows) {
+            r#"next: ard search hit -m 7 --skip 7 -g "*.rs" -g "!it's""#
+        } else {
+            r"next: ard search hit -m 7 --skip 7 -g '*.rs' -g '!it'\''s'"
+        })
+    );
+    let error = json_error(&run(&dir, &["hit", "-g", "*.{rs", "--json"]), "usage");
+    let message = error["error"]["message"].as_str().unwrap();
+    assert!(message.starts_with("invalid glob '*.{rs': "), "{message}");
+}
+
+#[test]
+fn a_shell_runs_the_next_command_with_its_globs() {
+    let sandbox = shell::Sandbox::new("search_globs_shell");
+    let dir = sandbox.work();
+    mixed(&dir);
+    write(&dir, "-x/y.rs", "hit");
+    // A shell would expand these, or take `!` for a command of its history.
+    let globs = [
+        "-g",
+        "*.*",
+        "-g",
+        "!{lib,b.*}",
+        "-g",
+        "!src/[ g]en/*.ts",
+        "--glob=-x",
+    ];
+    for shell in shell::shells() {
+        let mut args: Vec<&str> = ["hit", "-l", "-m", "1"].into();
+        args.extend(globs);
+        let mut shown = stdout(&dir, &args);
+        let mut files = Vec::new();
+        loop {
+            let lines: Vec<&str> = shown.lines().collect();
+            files.push(lines[1].to_owned());
+            let Some(next) = lines[2..].iter().find_map(|l| l.strip_prefix("next: ")) else {
+                break;
+            };
+            let mut command = sandbox.command(Some(shell::Entry::Exec), &shell, next);
+            let output = command.output().unwrap();
+            assert_eq!(text(&output.stderr), "", "{next}");
+            shown = text(&output.stdout).to_owned();
+        }
+        assert_eq!(files, ["-x/y.rs", "a.rs", "src/d.rs", "src/gen/e.rs"]);
+    }
+}
+
+#[test]
+fn a_search_without_a_match_says_whether_globs_are_the_reason() {
+    let dir = directory("search_globs_hint");
+    mixed(&dir);
+    let quoted = |glob: &str| {
+        let mark = if cfg!(windows) { '"' } else { '\'' };
+        format!("{mark}{glob}{mark}")
+    };
+    assert_eq!(
+        no_match(&dir, &["hit", "-l", "-g", "*.go"]),
+        "error: no match for 'hit'; no file in the directories searched passes -g\n\
+         without -g, this finds 12 matching lines in 6 files: ard search hit -l\n"
+    );
+    assert_eq!(
+        no_match(&dir, &["Hit", "-g", "src"]),
+        "error: no match for 'Hit' in the 3 files that -g lets through\n\
+         without -g, this finds 1 matching line in 1 file: ard search Hit\n"
+    );
+    assert_eq!(
+        no_match(&dir, &["absent", "-g", "*.py"]),
+        "error: no match for 'absent' in the only file that -g lets through\n\
+         there is no match without -g either\n"
+    );
+    // The files asked for are there, but left out for another reason.
+    let message = no_match(&dir, &["hit", "-g", "*.log"]);
+    let command = format!(
+        "\nignore rules left out some files; to search them too: \
+         ard search hit --no-ignore -g {}\n",
+        quoted("*.log")
+    );
+    assert!(message.contains(&command), "{message}");
+    let label = "\n-g matches hidden files, which were left out; to search them too: ";
+    for (glob, options) in [(".env", "--hidden"), (".ci/", "--hidden")] {
+        let message = no_match(&dir, &["hit", "-g", glob]);
+        let command = format!("{label}ard search hit {options} -g {glob}\n");
+        assert!(message.contains(&command), "{message}");
+        stdout(&dir, &["hit", options, "-g", glob]);
+    }
+    write(&dir, ".gitignore", ".env\n*.log\n/build/\n");
+    let message = no_match(&dir, &["hit", "-g", ".env"]);
+    let command = format!("{label}ard search hit --no-ignore --hidden -g .env\n");
+    assert!(message.contains(&command), "{message}");
+
+    // Written for grep, and the globs may be wrong besides.
+    let explanation = r"\| is a literal | here, and a plain | means 'or'";
+    assert_eq!(
+        no_match(&dir, &[r"hit\|x", "-g", "*.py"]),
+        format!(
+            "error: no match for 'hit\\|x' in the only file that -g lets through\n\
+             {explanation}; this finds 2 matching lines: ard search {} -g {}\n",
+            quoted("hit|x"),
+            quoted("*.py")
+        )
+    );
+    let message = no_match(&dir, &[r"hit\|x", "-g", "*.go"]);
+    let command = format!(
+        "\n{explanation}; without -g, this finds 12 matching lines: ard search {}\n",
+        quoted("hit|x")
+    );
+    assert!(message.ends_with(&command), "{message}");
+}
+
+#[test]
+fn options_of_grep_that_choose_files_lead_to_globs() {
+    let dir = directory("search_globs_tip");
+    for option in [
+        "--include=*.rs",
+        "--exclude-dir=target",
+        "-tpy",
+        "--type=py",
+    ] {
+        let output = run(&dir, &["hit", option]);
+        assert_eq!(output.status.code(), Some(2));
+        let message = text(&output.stderr);
+        let tip = "tip: to search only some files, use -g '*.rs'";
+        assert!(message.contains(tip), "{message}");
+        assert_eq!(message.matches("tip:").count(), 1, "{message}");
+    }
 }

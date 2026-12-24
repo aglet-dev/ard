@@ -15,7 +15,7 @@ use ard::model::{Envelope, Error, ErrorCode, ExitCode};
 use ard::outlines;
 use ard::places::{self, Place};
 use ard::reader::{self, Selection, Span};
-use ard::search::{self, Query};
+use ard::search::{self, Globs, Listing, Query};
 use ard::shim::{self, install};
 use ard::similar;
 use ard::symbol::{self, NotFound};
@@ -52,6 +52,7 @@ const PLANNED: [&str; 2] = ["batch", "mcp"];
         Which command to use:\n  \
           ard search PATTERN [PATH]  find where something is; 'foo|bar' finds either word\n  \
           ard search PATTERN -W      find it and print the functions it is in, whole\n  \
+          ard search PATTERN -l      list the files it is in; -c counts, -g '*.rs' narrows\n  \
           ard outline [DIR]          see which files there are and what each defines\n  \
           ard outline FILE           see what a source file or a .md file holds, by line\n  \
           ard symbol NAME...         get functions or types whole, wherever they are\n  \
@@ -203,6 +204,15 @@ enum Command {
         does not fit the limits ends with the command that continues it. The first line\n\
         gives the total, as in 'matches 1-20 of 137 in 5 of 23 files': if far more is left\n\
         than you want to read, search for something narrower or in a subdirectory.\n\n\
+        -l and -c print one file per line instead: 'src/a.rs', or 'src/a.rs:12' for 12\n\
+        matching lines. Files without a match are left out. All others are listed, up to\n\
+        the character budget; here, -m and --skip count files. -c wins over -l.\n\n\
+        -g limits which files in a directory are searched. Quote it, and repeat it for\n\
+        several globs; the last one that matches a file decides:\n  \
+          -g '*.{ts,tsx}'         by name, on every level\n  \
+          -g 'src/**/*.rs'        by path, from the current directory or from PATH\n  \
+          -g src -g '!src/gen'    a directory, without a part of it\n\
+        It only narrows: for ignored or hidden files, add --no-ignore or --hidden.\n\n\
         A ':' after the line number marks a match, where lines of context are shown, too.\n\n\
         -W shows the function or type around each match, each one once. Of one with more\n\
         than 100 lines, it shows the innermost block that is shorter, or else 3 lines on\n\
@@ -328,6 +338,18 @@ struct SearchArgs {
     #[arg(value_name = "PATH")]
     paths: Vec<PathBuf>,
 
+    /// List the files with a match, and no lines
+    #[arg(short = 'l', long = "files-with-matches")]
+    names: bool,
+
+    /// Print the number of matching lines of each file, and no lines
+    #[arg(short, long)]
+    count: bool,
+
+    /// Search only files that GLOB matches, or with '!GLOB' only others
+    #[arg(short = 'g', long = "glob", value_name = "GLOB")]
+    globs: Vec<String>,
+
     /// Print the whole function or type that each match is in
     #[arg(short = 'W', long = "function-context")]
     whole: bool,
@@ -344,11 +366,12 @@ struct SearchArgs {
     #[arg(short = 'F')]
     fixed: bool,
 
-    /// Matching lines to print, over all files [env: ARD_MAX_MATCHES] [default: 20]
+    /// Matching lines to print, over all files [env: ARD_MAX_MATCHES] [default: 20]; with -l
+    /// and -c, files [default: all]
     #[arg(short, value_name = "MAX", value_parser = config::parse_limit)]
     max_matches: Option<NonZeroUsize>,
 
-    /// Pass over the first N matching lines
+    /// Pass over the first N matching lines; files with -l and -c
     #[arg(long, value_name = "N", default_value_t = 0)]
     skip: usize,
 
@@ -415,6 +438,17 @@ impl DiffArgs {
             stat: self.stat,
             skip: self.skip,
             col: self.col.map(NonZeroUsize::get),
+        }
+    }
+}
+
+impl SearchArgs {
+    /// Counts say all that names do.
+    fn listing(&self) -> Option<Listing> {
+        if self.count {
+            Some(Listing::Counts)
+        } else {
+            self.names.then_some(Listing::Names)
         }
     }
 }
@@ -755,6 +789,8 @@ fn answer(cli: &Cli) -> Result<Vec<u8>, Error> {
             let query = Query {
                 pattern: args.pattern.clone(),
                 paths: args.paths.clone(),
+                globs: Globs::new(args.globs.clone())?,
+                listing: args.listing(),
                 context: args
                     .context
                     .unwrap_or_else(|| Query::default_context(args.whole)),
@@ -765,6 +801,14 @@ fn answer(cli: &Cli) -> Result<Vec<u8>, Error> {
                 no_ignore: args.no_ignore,
                 hidden: args.hidden,
             };
+            if query.listing.is_some() {
+                let result = search::list(&query, args.max_matches, &config)?;
+                return Ok(if cli.json {
+                    json_line(&result.to_envelope(&limits))
+                } else {
+                    result.to_text(&limits).into()
+                });
+            }
             let result = search::search(&query, &config)?;
             Ok(if cli.json {
                 json_line(&result.to_envelope(&limits))
@@ -874,6 +918,21 @@ fn wants_json(args: &[OsString]) -> bool {
         .any(|arg| arg == OsStr::new("--json"))
 }
 
+/// Whether an option was refused that chooses files in grep or ripgrep.
+fn is_filter_of_grep(message: &str) -> bool {
+    let options = [
+        "--include",
+        "--exclude",
+        "--exclude-dir",
+        "--type",
+        "--iglob",
+        "-t",
+    ];
+    let is_refused =
+        |name: &&str| message.starts_with(&format!("error: unexpected argument '{name}'"));
+    options.iter().any(is_refused)
+}
+
 /// Handles clap's early exits: `--help`, `--version` and usage errors.
 fn report_parse_error(error: &clap::Error, command: Option<&'static str>, json: bool) -> ExitCode {
     let mut text = error.render().to_string();
@@ -882,6 +941,13 @@ fn report_parse_error(error: &clap::Error, command: Option<&'static str>, json: 
             "\n\n  tip: to read several places at once, use 'ard read a.rs:10-40,80-95 b.rs:5-9'";
         let end = text.find("\n\n").unwrap_or(text.len());
         text.insert_str(end, hint);
+    }
+    if command == Some("search") && is_filter_of_grep(&text) {
+        // Replaces advice to search for the option as text.
+        let start = text.find("\n\n").unwrap_or(text.len());
+        let end = text.find("\n\nUsage:").unwrap_or(text.len());
+        let hint = "\n\n  tip: to search only some files, use -g '*.rs', and -g '!tests' to leave some out";
+        text.replace_range(start..end, hint);
     }
     if !error.use_stderr() {
         return emit(io::stdout(), &text, ExitCode::Success);
