@@ -21,26 +21,11 @@ pub fn closest_names<'a>(
     candidates: impl IntoIterator<Item = &'a str>,
     count: usize,
 ) -> Vec<&'a str> {
-    /// Shorter ones are part of too many names.
-    const MIN_PART: usize = 3;
     let last = |name: &'a str| name.rsplit("::").next().unwrap_or_default();
-    let wanted = name.to_lowercase();
-    let length = wanted.chars().count();
+    let wanted = Wanted::new(name);
     let mut ranked: Vec<(usize, usize, &str)> = Vec::new();
     for (index, candidate) in candidates.into_iter().enumerate() {
-        let short = last(candidate).to_lowercase();
-        let chars = short.chars().count();
-        let limit = if chars <= 4 { 1 } else { 2 };
-        // Far apart in length means far apart, which spares the comparison.
-        let distance = (chars.abs_diff(length) <= limit)
-            .then(|| edit_distance(&wanted, &short))
-            .filter(|distance| *distance <= limit);
-        let is_part = |part: &str, whole: &str, chars| chars >= MIN_PART && whole.contains(part);
-        let rank = distance.or_else(|| {
-            (is_part(&wanted, &short, length) || is_part(&short, &wanted, chars))
-                .then(|| 3 + chars.abs_diff(length))
-        });
-        if let Some(rank) = rank
+        if let Some(rank) = wanted.rank(last(candidate))
             && !ranked.iter().any(|(_, _, known)| *known == candidate)
         {
             ranked.push((rank, index, candidate));
@@ -49,6 +34,77 @@ pub fn closest_names<'a>(
     ranked.sort();
     ranked.truncate(count);
     ranked.into_iter().map(|(_, _, name)| name).collect()
+}
+
+/// Whether a word of so many characters is worth looking for inside of others.
+/// Shorter ones are part of too many. In Chinese and the like, two characters
+/// can be a word.
+fn is_telling(word: &str, chars: usize) -> bool {
+    chars >= if word.is_ascii() { 3 } else { 2 }
+}
+
+/// A name that others are compared with.
+pub(crate) struct Wanted {
+    lower: String,
+    chars: usize,
+    letters: u64,
+}
+
+/// The set of characters in a word, without case. Those that are not ASCII
+/// count as one.
+fn letters(word: &str) -> u64 {
+    let bit = |byte: u8| match byte {
+        b'a'..=b'z' => byte - b'a',
+        b'A'..=b'Z' => byte - b'A',
+        b'0'..=b'9' => 26 + byte - b'0',
+        b'_' => 36,
+        _ => 37,
+    };
+    word.bytes().fold(0, |set, byte| set | 1 << bit(byte))
+}
+
+impl Wanted {
+    pub fn new(name: &str) -> Self {
+        let lower = name.to_lowercase();
+        Self {
+            chars: lower.chars().count(),
+            letters: letters(&lower),
+            lower,
+        }
+    }
+
+    /// Whether it makes sense to ask for the rank of a word of a text. Spares
+    /// that for nearly all of them, and leaves out short parts of the name.
+    pub fn may_be_like(&self, word: &str) -> bool {
+        /// Two edits change up to four letters.
+        const MAX_OTHER_LETTERS: u32 = 4;
+        let (length, wanted) = (word.len(), self.lower.len());
+        if length + 2 < wanted && (length * 2 < wanted || !is_telling(word, length)) {
+            return false;
+        }
+        let letters = letters(word);
+        let has_all = self.letters & !letters == 0 || letters & !self.letters == 0;
+        has_all || (letters ^ self.letters).count_ones() <= MAX_OTHER_LETTERS
+    }
+
+    /// The lower, the more alike. `None` if the names have little in common.
+    pub fn rank(&self, name: &str) -> Option<usize> {
+        let name = name.to_lowercase();
+        let chars = name.chars().count();
+        let apart = chars.abs_diff(self.chars);
+        let limit = if chars <= 4 { 1 } else { 2 };
+        // Far apart in length means far apart.
+        let distance = (apart <= limit)
+            .then(|| edit_distance(&self.lower, &name))
+            .filter(|distance| *distance <= limit);
+        let is_part =
+            |part: &str, whole: &str, chars| is_telling(part, chars) && whole.contains(part);
+        distance.or_else(|| {
+            let is_part =
+                is_part(&self.lower, &name, self.chars) || is_part(&name, &self.lower, chars);
+            is_part.then_some(3 + apart)
+        })
+    }
 }
 
 /// Insertions, deletions, substitutions and swaps of neighbours, ignoring
@@ -76,6 +132,38 @@ fn edit_distance(a: &str, b: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_that_has_a_rank_is_not_passed_over() {
+        let words = [
+            "open",
+            "opne",
+            "pen",
+            "reopen",
+            "OPEN",
+            "opened",
+            "op",
+            "Reader",
+            "raeder",
+            "read",
+            "get_object_or_404",
+            "get_objct_or_404",
+            "aget_object",
+            "注文",
+            "注文を",
+            "x1",
+            "x2",
+        ];
+        for name in words {
+            let wanted = Wanted::new(name);
+            for word in words {
+                // Only short parts of a name are left out on purpose.
+                if wanted.rank(word).is_some() && word.len() * 2 >= name.len() {
+                    assert!(wanted.may_be_like(word), "{word} for {name}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn typos_match_and_other_names_do_not() {

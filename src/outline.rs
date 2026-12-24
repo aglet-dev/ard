@@ -39,6 +39,9 @@ pub struct OutlineData {
     pub more_unparsed: usize,
     pub total_lines: usize,
     pub total_symbols: usize,
+    /// In Markdown: lines with text above the first heading.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_headings: Option<Lines>,
     /// Symbols left out before the first one here.
     pub skipped_symbols: usize,
     pub remaining_symbols: usize,
@@ -75,22 +78,33 @@ pub struct Listing {
     first_cut: Option<Resume>,
     /// Freeing it takes a tenth of the time of an outline, which a process
     /// that is about to end can save by forgetting the listing.
-    _tree: Tree,
+    _tree: Option<Tree>,
+    /// What the entries are called.
+    noun: &'static str,
 }
 
 /// `skip` leaves out that many symbols from the start.
 pub fn outline(path: &Path, skip: usize, config: &Config) -> Result<Listing, Error> {
+    outline_within(path, skip, &mut Budget::new(config), config)
+}
+
+/// Takes from a budget that other outlines share.
+pub(crate) fn outline_within(
+    path: &Path,
+    skip: usize,
+    budget: &mut Budget,
+    config: &Config,
+) -> Result<Listing, Error> {
     let source = syntax::parse(path)?;
     let total = source.symbols.len();
     if skip > 0 && skip >= total {
-        let symbols = plural(total, "symbol");
+        let symbols = plural(total, source.language.noun());
         return Err(Error::new(
             ErrorCode::Usage,
             format!("cannot skip {skip}: '{}' has {symbols}", path.display()),
         ));
     }
-    let mut budget = Budget::new(config);
-    let symbols = entries(&source.symbols[skip..], &source.text, &mut budget);
+    let symbols = entries(&source.symbols[skip..], &source.text, budget, false);
     let shown = skip + symbols.len();
     let first_cut = symbols.iter().zip(&source.symbols[skip..]);
     let mut first_cut = first_cut.filter_map(|(entry, symbol)| {
@@ -114,6 +128,7 @@ pub fn outline(path: &Path, skip: usize, config: &Config) -> Result<Listing, Err
             more_unparsed: source.unparsed.more,
             total_lines: source.total_lines,
             total_symbols: total,
+            before_headings: before_headings(&source),
             skipped_symbols: skip,
             remaining_symbols: total - shown,
             symbols,
@@ -122,7 +137,21 @@ pub fn outline(path: &Path, skip: usize, config: &Config) -> Result<Listing, Err
         rest: (shown < total).then_some(Resume::Symbols { skip: shown }),
         first_cut,
         _tree: source.tree,
+        noun: source.language.noun(),
     })
+}
+
+/// What no section of a Markdown file holds, apart from blank lines.
+fn before_headings(source: &syntax::Outline) -> Option<Lines> {
+    let first = source.symbols.first()?;
+    if first.kind != Kind::Section {
+        return None;
+    }
+    let above = source.text.lines().take(first.start - 1);
+    let mut filled = above.zip(1..).filter(|(line, _)| !line.trim().is_empty());
+    let (_, start) = filled.next()?;
+    let end = filled.last().map_or(start, |(_, end)| end);
+    Some(Lines { start, end })
 }
 
 /// Lines of a range of bytes.
@@ -141,11 +170,12 @@ fn width_of(text: &str, range: &Range<usize>) -> usize {
 }
 
 /// The symbols that fit. A symbol costs its line of text output, so that JSON
-/// stops at the same one.
+/// stops at the same one. On its own, a section is shown with its full name.
 pub(crate) fn entries<'a>(
     symbols: impl IntoIterator<Item = &'a Symbol>,
     text: &str,
     budget: &mut Budget,
+    on_their_own: bool,
 ) -> Vec<Entry> {
     let entry = |symbol: &Symbol| {
         let name = elide_middle(&symbol.name, MAX_NAME);
@@ -153,6 +183,9 @@ pub(crate) fn entries<'a>(
         let label = match symbol.kind {
             // Its line says more than its name.
             Kind::Block => format!("{:indent$}block | ", ""),
+            // The marks of the heading give the level.
+            Kind::Section if on_their_own => format!("section {name} | "),
+            Kind::Section => String::new(),
             kind => format!("{:indent$}{} {name} | ", "", kind.name()),
         };
         let prefix = format!("{}\t", line_range(symbol.start, symbol.end));
@@ -168,7 +201,10 @@ pub(crate) fn entries<'a>(
             signature: signature.to_owned(),
             truncated_chars: symbol.signature.chars().count() - signature.chars().count(),
             // The value of a constant is no signature, and can be a lot of data.
-            signature_lines: (shown.truncated_chars > 0 && !symbol.kind.is_value())
+            // A heading is at the start of its section.
+            signature_lines: (shown.truncated_chars > 0
+                && !symbol.kind.is_value()
+                && symbol.kind != Kind::Section)
                 .then(|| lines_of(text, &symbol.signature_range)),
             line: format!("{prefix}{}", shown.to_string().trim_end()),
         })
@@ -187,18 +223,40 @@ pub(crate) fn push_entries(out: &mut String, entries: &[Entry]) {
 impl Listing {
     /// Text output: header, one line per symbol, then a command for the rest.
     pub fn to_text(&self, path: &Path, limits: &Overrides) -> String {
+        let mut out = self.header_and_entries();
+        self.push_hints(&mut out, path, limits, true);
+        out
+    }
+
+    /// One of several outlines. How to go on is left to the caller.
+    pub(crate) fn section(&self, path: &Path, limits: &Overrides) -> String {
+        let mut out = self.header_and_entries();
+        self.push_hints(&mut out, path, limits, false);
+        out
+    }
+
+    fn header_and_entries(&self) -> String {
         let data = &self.data;
         let total = data.total_symbols;
         let range = match data.symbols.len() {
-            0 => "no symbols".to_owned(),
-            count if count == total => plural(total, "symbol"),
+            0 => format!("no {}s", self.noun),
+            count if count == total => plural(total, self.noun),
             count => {
                 let first = data.skipped_symbols + 1;
-                format!("symbols {first}-{} of {total}", first + count - 1)
+                format!("{}s {first}-{} of {total}", self.noun, first + count - 1)
             }
         };
+        let before = match &data.before_headings {
+            Some(lines) if data.skipped_symbols == 0 => {
+                format!(
+                    " | text before them: {}",
+                    line_range(lines.start, lines.end)
+                )
+            }
+            _ => String::new(),
+        };
         let mut out = format!(
-            "{} | {} | {range}{}{}{}\n",
+            "{} | {} | {range}{before}{}{}{}\n",
             header_path(&data.path),
             plural(data.total_lines, "line"),
             encoding_cell(&data.encoding, data.encoding_guessed, data.replacements),
@@ -206,7 +264,6 @@ impl Listing {
             self.truncation_note(),
         );
         push_entries(&mut out, &data.symbols);
-        self.push_hints(&mut out, path, limits);
         out
     }
 
@@ -223,13 +280,13 @@ impl Listing {
 
     /// Prints how to go on and how to complete signatures. The first one gets a
     /// command, of others only the lines are given.
-    fn push_hints(&self, out: &mut String, path: &Path, limits: &Overrides) {
+    fn push_hints(&self, out: &mut String, path: &Path, limits: &Overrides, says_next: bool) {
         let mut hint = |label: &str, resume: &Resume| {
             if let Some(command) = command_line(&resume.args(path, limits)) {
                 let _ = writeln!(out, "{label}: {command}");
             }
         };
-        if let Some(rest) = &self.rest {
+        if let Some(rest) = self.rest.as_ref().filter(|_| says_next) {
             hint("next", rest);
         }
         if let Some(first) = &self.first_cut {
@@ -244,6 +301,14 @@ impl Listing {
             let (shown, more) = others.split_at(others.len().min(MAX_CUT_SHOWN));
             let lines = list_lines(shown, more.len());
             let _ = writeln!(out, "other cut signatures: lines {lines}");
+        }
+    }
+
+    /// Where to go on if not all symbols fit.
+    pub(crate) fn next_skip(&self) -> Option<usize> {
+        match self.rest {
+            Some(Resume::Symbols { skip }) => Some(skip),
+            _ => None,
         }
     }
 
