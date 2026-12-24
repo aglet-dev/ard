@@ -170,9 +170,13 @@ impl Parts {
         is_plain.then(|| plain_key(value))
     }
 
+    /// By a key that needs no quotes, but can have them.
     fn child(&self, index: usize, key: &str, text: &str) -> Option<usize> {
         let mut children = self.tree.children(Some(index));
-        children.find(|child| self.key(*child, text).as_deref() == Some(key))
+        children.find(|child| {
+            let written = &text[self.node(*child).key.clone()];
+            written.trim_matches(['"', '\'']) == key
+        })
     }
 
     /// What an item is called by the values in it.
