@@ -5,15 +5,14 @@ use std::ops::Range;
 use std::path::Path;
 
 use serde::Serialize;
-use tree_sitter::Tree;
 
 use crate::budget::{Budget, elide_middle};
 use crate::config::{Config, Overrides};
 use crate::errors::{Lines, list_lines};
 use crate::model::{Envelope, Error, ErrorCode};
 use crate::reader::{encoding_cell, header_path, line_range, plural, truncation_note};
-use crate::resume::{Resume, command_line, json_args};
-use crate::syntax::{self, Kind, Symbol};
+use crate::resume::{Resume, command_line, json_args, part_args};
+use crate::syntax::{self, Kind, Structure, Symbol};
 
 /// Indentation stops here; code nested deeper is not written by hand.
 const MAX_INDENT: usize = 20;
@@ -78,13 +77,25 @@ pub struct Listing {
     first_cut: Option<Resume>,
     /// Freeing it takes a tenth of the time of an outline, which a process
     /// that is about to end can save by forgetting the listing.
-    _tree: Option<Tree>,
+    _tree: Structure,
+    /// The name of a part, if its lines do not tell it from the others.
+    example: Option<String>,
     /// What the entries are called.
     noun: &'static str,
 }
 
 /// `skip` leaves out that many symbols from the start.
 pub fn outline(path: &Path, skip: usize, config: &Config) -> Result<Listing, Error> {
+    outline_within(path, skip, &mut Budget::new(config), config)
+}
+
+/// Takes from a budget that other outlines share.
+pub(crate) fn outline_within(
+    path: &Path,
+    skip: usize,
+    budget: &mut Budget,
+    config: &Config,
+) -> Result<Listing, Error> {
     let source = syntax::parse(path)?;
     let total = source.symbols.len();
     if skip > 0 && skip >= total {
@@ -94,8 +105,7 @@ pub fn outline(path: &Path, skip: usize, config: &Config) -> Result<Listing, Err
             format!("cannot skip {skip}: '{}' has {symbols}", path.display()),
         ));
     }
-    let mut budget = Budget::new(config);
-    let symbols = entries(&source.symbols[skip..], &source.text, &mut budget, false);
+    let symbols = entries(&source.symbols[skip..], &source.text, budget, false);
     let shown = skip + symbols.len();
     let first_cut = symbols.iter().zip(&source.symbols[skip..]);
     let mut first_cut = first_cut.filter_map(|(entry, symbol)| {
@@ -107,6 +117,11 @@ pub fn outline(path: &Path, skip: usize, config: &Config) -> Result<Listing, Err
         })
     });
     let first_cut = first_cut.next();
+    let shares_line = |pair: &&[Entry]| {
+        pair[0].start == pair[1].end && pair[1].kind.is_data() && !pair[1].name.is_empty()
+    };
+    let example = symbols.windows(2).find(shares_line);
+    let example = example.map(|pair| pair[1].name.clone());
     Ok(Listing {
         data: OutlineData {
             path: path.to_string_lossy().into_owned(),
@@ -127,6 +142,7 @@ pub fn outline(path: &Path, skip: usize, config: &Config) -> Result<Listing, Err
         note: source.unparsed.header_note(),
         rest: (shown < total).then_some(Resume::Symbols { skip: shown }),
         first_cut,
+        example,
         _tree: source.tree,
         noun: source.language.noun(),
     })
@@ -177,6 +193,12 @@ pub(crate) fn entries<'a>(
             // The marks of the heading give the level.
             Kind::Section if on_their_own => format!("section {name} | "),
             Kind::Section => String::new(),
+            kind if kind.is_data() && !on_their_own => format!("{:indent$}", ""),
+            // Of a variable in Shell, no more than the name is shown.
+            Kind::Variable if symbol.signature == symbol.name => {
+                format!("{:indent$}variable ", "")
+            }
+            kind if symbol.signature.is_empty() => format!("{} {name}", kind.name()),
             kind => format!("{:indent$}{} {name} | ", "", kind.name()),
         };
         let prefix = format!("{}\t", line_range(symbol.start, symbol.end));
@@ -195,8 +217,9 @@ pub(crate) fn entries<'a>(
             // A heading is at the start of its section.
             signature_lines: (shown.truncated_chars > 0
                 && !symbol.kind.is_value()
-                && symbol.kind != Kind::Section)
-                .then(|| lines_of(text, &symbol.signature_range)),
+                && symbol.kind != Kind::Section
+                && !symbol.kind.is_data())
+            .then(|| lines_of(text, &symbol.signature_range)),
             line: format!("{prefix}{}", shown.to_string().trim_end()),
         })
     };
@@ -214,6 +237,19 @@ pub(crate) fn push_entries(out: &mut String, entries: &[Entry]) {
 impl Listing {
     /// Text output: header, one line per symbol, then a command for the rest.
     pub fn to_text(&self, path: &Path, limits: &Overrides) -> String {
+        let mut out = self.header_and_entries();
+        self.push_hints(&mut out, path, limits, true);
+        out
+    }
+
+    /// One of several outlines. How to go on is left to the caller.
+    pub(crate) fn section(&self, path: &Path, limits: &Overrides) -> String {
+        let mut out = self.header_and_entries();
+        self.push_hints(&mut out, path, limits, false);
+        out
+    }
+
+    fn header_and_entries(&self) -> String {
         let data = &self.data;
         let total = data.total_symbols;
         let range = match data.symbols.len() {
@@ -242,7 +278,6 @@ impl Listing {
             self.truncation_note(),
         );
         push_entries(&mut out, &data.symbols);
-        self.push_hints(&mut out, path, limits);
         out
     }
 
@@ -259,13 +294,13 @@ impl Listing {
 
     /// Prints how to go on and how to complete signatures. The first one gets a
     /// command, of others only the lines are given.
-    fn push_hints(&self, out: &mut String, path: &Path, limits: &Overrides) {
+    fn push_hints(&self, out: &mut String, path: &Path, limits: &Overrides, says_next: bool) {
         let mut hint = |label: &str, resume: &Resume| {
             if let Some(command) = command_line(&resume.args(path, limits)) {
                 let _ = writeln!(out, "{label}: {command}");
             }
         };
-        if let Some(rest) = &self.rest {
+        if let Some(rest) = self.rest.as_ref().filter(|_| says_next) {
             hint("next", rest);
         }
         if let Some(first) = &self.first_cut {
@@ -276,10 +311,23 @@ impl Listing {
             .filter_map(|entry| entry.signature_lines)
             .skip(1)
             .collect();
+        if let Some(example) = &self.example
+            && let Some(command) = command_line(&part_args(path, example))
+        {
+            let _ = writeln!(out, "read one: {command}");
+        }
         if !others.is_empty() {
             let (shown, more) = others.split_at(others.len().min(MAX_CUT_SHOWN));
             let lines = list_lines(shown, more.len());
             let _ = writeln!(out, "other cut signatures: lines {lines}");
+        }
+    }
+
+    /// Where to go on if not all symbols fit.
+    pub(crate) fn next_skip(&self) -> Option<usize> {
+        match self.rest {
+            Some(Resume::Symbols { skip }) => Some(skip),
+            _ => None,
         }
     }
 

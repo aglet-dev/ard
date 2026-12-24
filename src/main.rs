@@ -10,8 +10,10 @@ use std::process::exit;
 use ard::config::{self, Config, OnInvalid, Overrides};
 use ard::diff;
 use ard::digest;
+use ard::files::Filter;
+use ard::lookup::{self, Request};
 use ard::model::{Envelope, Error, ErrorCode, ExitCode};
-use ard::outline;
+use ard::outlines;
 use ard::places::{self, Place};
 use ard::reader::{self, Selection, Span};
 use ard::search::{self, Globs, Listing, Query};
@@ -45,7 +47,7 @@ static AT_STARTUP: extern "C" fn() = shim::sys::note_startup_state;
 
 /// Commands of the 1.0 interface that this build does not implement yet.
 /// Each one moves to a variant of `Command` when it is written.
-const PLANNED: [&str; 3] = ["batch", "pack", "mcp"];
+const PLANNED: [&str; 2] = ["batch", "mcp"];
 
 /// Read code within a fixed character budget.
 #[derive(Parser)]
@@ -57,14 +59,17 @@ const PLANNED: [&str; 3] = ["batch", "pack", "mcp"];
           ard search PATTERN [PATH]  find where something is; 'foo|bar' finds either word\n  \
           ard search PATTERN -W      find it and print the functions it is in, whole\n  \
           ard search PATTERN -l      list the files it is in; -c counts, -g '*.rs' narrows\n  \
-          ard outline FILE           see what a source file or a .md file holds, by line\n  \
-          ard symbol FILE NAME       get one function or type whole, by its name\n  \
+          ard outline [DIR]          see which files there are and what each defines\n  \
+          ard outline FILE           see what a file of code, Markdown or data holds\n  \
+          ard symbol NAME...         get functions or types whole, wherever they are\n  \
           ard read FILE -s 40 -e 80  read other lines, or files that are not source code\n  \
           ard read a.rs:10-40,80-95 b.rs c.rs:200-   read several places at once\n  \
           ard read a.pdf:3-5         read pages of a PDF; Jupyter notebooks work, too\n  \
           ard diff                   see what changed in a git or jj repository\n  \
           COMMAND 2>&1 | ard         see the start, the end and the errors of long output\n  \
           ard read FILE --log        the same for a saved log\n\n\
+        Start with 'ard outline' in a directory that you do not know, instead of ls, find\n\
+        or wc. If you know a name, 'ard symbol' finds its definition without a search.\n\n\
         One command for several places is shorter than several commands. Use -W for a name\n\
         with few matches; if there may be many, search without it first.\n\n\
         Each line of code is printed as its number, a tab and the code. A mark after the\n\
@@ -130,52 +135,90 @@ enum Command {
         for. Colours, overwritten progress messages and repeated lines are left out.")]
     Read(ReadArgs),
 
-    /// List the symbols of a source file or the headings of a Markdown file
+    /// List the symbols of source files, the parts of Markdown, JSON, YAML and TOML, or the
+    /// files of directories
     #[command(after_help = "\
-        Languages: Rust, Python, TypeScript, TSX, JavaScript, JSX, Go, C, C++, Java,\n\
-        C#, Ruby, Kotlin and Swift, told by the file extension. Each line gives first\n\
-        and last line, kind, qualified name and signature. Fields and local variables\n\
-        are not listed.\n\n\
+        A directory gives one line per file: its name, how many lines it has, and what it\n\
+        defines, as in 'reader.rs 120 | Reader{open, close}, parse, +3'. Members of a type\n\
+        are in braces, and '+3' means that there are 3 more names. Constants are only\n\
+        named if there is nothing else. The files of a directory follow a line with its\n\
+        path; those that ard cannot parse share the line 'others:'.\n\n\
+        A large directory is shortened to fit: 'src/net/ 40 files (38 rs)' stands for a\n\
+        directory that is not listed. Outline that one to look into it. With a larger\n\
+        --max-chars more is listed; a smaller one is enough to see which files there are.\n\
+        Files that .gitignore or .ignore exclude and hidden files are left out.\n\n\
+        A file gives one line per symbol: first and last line, kind, qualified name and\n\
+        signature. Fields and local variables are not listed. Languages: Rust, Python,\n\
+        TypeScript, TSX, JavaScript, JSX, Go, C, C++, Java, C#, Ruby, Kotlin, Swift\n\
+        and Shell, told by the file extension, or else by the '#!' in the first line.\n\n\
+        Of a Markdown file, each line gives the first and last line of a section and its\n\
+        heading. A section includes those below it.\n\n\
+        Of a JSON, YAML or TOML file, each line gives a key and the names of those below it,\n\
+        as in '4-7 scripts | 2 keys: build, test'. Values are left out. The items of a list\n\
+        are numbered from 0 and shown with their name, title or id. Large files are\n\
+        summed up; 'ard symbol FILE KEY' finds what is not listed as well.\n\n\
         Under a function of 100 lines or more, lines marked 'block' show its larger\n\
         parts, such as calls with a closure, conditions and loops. Read just the one you\n\
         need with 'ard read FILE -s START -e END', or by its name with 'ard symbol'.\n\n\
-        Of a Markdown file, each line gives the first and last line of a section and its\n\
-        heading. A section includes those below it.\n\n\
         'next:' lists the remaining symbols. If only a signature was cut, the outline is\n\
         complete: 'full signature:' is there in case you need the rest of it.\n\n\
         'partial: could not parse line 7' means that this line was not understood, and\n\
         symbols can be missing or incomplete around it.")]
     Outline {
-        /// Path of a source file
-        file: PathBuf,
+        /// Source files or directories [default: the current directory]
+        #[arg(value_name = "PATH")]
+        paths: Vec<PathBuf>,
 
-        /// Leave out the first N symbols, to continue an outline
+        /// Leave out the first N symbols, or lines of a directory, to continue an outline
         #[arg(long, value_name = "N", default_value_t = 0, hide_default_value = true)]
         skip: usize,
+
+        #[command(flatten)]
+        filter: FilterArgs,
     },
 
-    /// Print a function, type or other symbol of a source file
-    #[command(after_help = "\
+    /// Print functions, types and other symbols by name
+    #[command(
+        override_usage = "ard symbol [OPTIONS] [PATH] <NAME>...",
+        after_help = "\
+        Where to look:\n  \
+          ard symbol open                in all source files below this directory\n  \
+          ard symbol src/net open close  in one directory, for two names\n  \
+          ard symbol a.rs open           in one file\n\n\
+        The first of several arguments is the path if there is such a file or directory.\n\
+        If it is a name all the same, put '.' before it.\n\n\
         NAME is a name such as 'open', or a qualified one such as 'Reader::open' or\n\
         'Reader.open'. '::open' is only the outermost one. If several symbols have the\n\
         name, they are listed and the exit code is 3. If none has it, the parts of long\n\
         functions that 'ard outline' marks 'block' are searched, such as 'LazyColumn'.\n\n\
         In a Markdown file, NAME is a heading, or how it starts: '2.3' for '2.3 Names'.\n\
-        'Setup::Linux' is the one below 'Setup'.")]
+        'Setup::Linux' is the one below 'Setup'. In a directory, it has to be the whole\n\
+        heading, and symbols in code come first.\n\n\
+        In a JSON, YAML or TOML file, NAME is a key or a path such as 'jobs.test.steps[2]',\n\
+        or its end. An item also goes by its name, title or id, as in\n\
+        'ard symbol Cargo.lock serde.version'. Directories are not searched for keys.\n\n\
+        'see also:' tells which other files declare the symbol or add to it, such as a\n\
+        header in C or an extension in Swift."
+    )]
     Symbol {
-        /// Path of a source file
-        file: PathBuf,
+        /// Names of symbols; before them, the file or directory to look in
+        #[arg(required = true, value_name = "NAME")]
+        args: Vec<OsString>,
 
-        /// Name of the symbol
-        name: String,
-
-        /// Of several symbols with the name, print the innermost one that holds line N
+        /// Of several symbols with the name in a file, print the innermost one that holds line N
         #[arg(long, value_name = "N", value_parser = config::parse_limit)]
         line: Option<NonZeroUsize>,
 
         /// Print the code only, without line numbers
         #[arg(short = 'N', long = "no-line-number")]
         no_line_numbers: bool,
+
+        /// Pass over the first N of the symbols that have the name in a directory
+        #[arg(long, value_name = "N", default_value_t = 0, hide_default_value = true)]
+        skip: usize,
+
+        #[command(flatten)]
+        filter: FilterArgs,
     },
 
     /// Find lines that match a regular expression
@@ -303,6 +346,27 @@ struct ReadArgs {
     /// Show the JSON of a notebook as it is in the file
     #[arg(long)]
     raw: bool,
+}
+
+/// Which files of a directory to take.
+#[derive(clap::Args)]
+struct FilterArgs {
+    /// In directories, take files that .gitignore and .ignore exclude, too
+    #[arg(long)]
+    no_ignore: bool,
+
+    /// In directories, take hidden files, too; .git only together with --no-ignore
+    #[arg(long)]
+    hidden: bool,
+}
+
+impl FilterArgs {
+    fn filter(&self) -> Filter {
+        Filter {
+            no_ignore: self.no_ignore,
+            hidden: self.hidden,
+        }
+    }
 }
 
 #[derive(clap::Args)]
@@ -480,6 +544,28 @@ impl From<Vec<u8>> for Output {
     }
 }
 
+impl Output {
+    /// Of several parts, some may have failed. JSON says so by itself.
+    fn of_several(cli: &Cli, errors: Vec<String>, print: impl FnOnce() -> String) -> Self {
+        let code = if errors.is_empty() {
+            ExitCode::Success
+        } else {
+            ExitCode::Error
+        };
+        let end = if cli.json { "\n" } else { "" };
+        let errors = errors.iter().map(|error| format!("error: {error}\n"));
+        Self {
+            stdout: (print() + end).into(),
+            stderr: if cli.json {
+                String::new()
+            } else {
+                errors.collect()
+            },
+            code,
+        }
+    }
+}
+
 struct Failure {
     command: Option<&'static str>,
     error: Error,
@@ -531,19 +617,42 @@ fn run(cli: &Cli, name: Option<&'static str>) -> Result<Output, Failure> {
         ard::document::guard::silence_panics();
     }
     if let Command::Symbol {
-        file,
-        name: symbol,
+        args,
         line,
+        skip,
+        filter,
         ..
     } = &cli.command
     {
-        return print_symbol(cli, file, symbol, *line).map(Output::from);
+        let request = Request::parse(args).map_err(|error| Failure::new(name, error))?;
+        let request = Request {
+            line: line.map(NonZeroUsize::get),
+            skip: *skip,
+            filter: filter.filter(),
+            ..request
+        };
+        return match (request.file(), &request.names[..]) {
+            (Some(file), [symbol]) => print_symbol(cli, file, symbol, *line).map(Output::from),
+            _ => print_symbols(cli, &request),
+        };
     }
     if let Command::Diff(args) = &cli.command {
         return print_diff(cli, args).map(Output::from);
     }
     let output = match &cli.command {
         Command::Read(args) => print_places(cli, args),
+        Command::Outline {
+            paths,
+            skip,
+            filter,
+        } => print_outlines(
+            cli,
+            &outlines::Request {
+                paths: paths.clone(),
+                skip: *skip,
+                filter: filter.filter(),
+            },
+        ),
         _ => answer(cli).map(Output::from),
     };
     output.map_err(|error| Failure::new(name, error))
@@ -571,28 +680,33 @@ fn print_places(cli: &Cli, args: &ReadArgs) -> Result<Output, Error> {
         }));
     }
     let readings = places::read(&places, &config);
-    let errors: Vec<String> = readings
-        .errors()
-        .map(|error| format!("error: {error}\n"))
-        .collect();
-    let code = if errors.is_empty() {
-        ExitCode::Success
-    } else {
-        ExitCode::Error
-    };
-    Ok(if cli.json {
-        Output {
-            stdout: (readings.to_json(&limits) + "\n").into(),
-            stderr: String::new(),
-            code,
+    let errors = readings.errors().map(ToString::to_string).collect();
+    Ok(Output::of_several(cli, errors, || {
+        if cli.json {
+            readings.to_json(&limits)
+        } else {
+            readings.to_text(&limits)
         }
-    } else {
-        Output {
-            stdout: readings.to_text(&limits).into(),
-            stderr: errors.concat(),
-            code,
+    }))
+}
+
+fn print_outlines(cli: &Cli, request: &outlines::Request) -> Result<Output, Error> {
+    let limits = cli.limits();
+    // The process ends soon, which frees the syntax trees at once.
+    let outlines = ManuallyDrop::new(outlines::outlines(request, &cli.config()?));
+    if outlines.is_single()
+        && let Some(error) = outlines.errors().next()
+    {
+        return Err(error.clone());
+    }
+    let errors = outlines.errors().map(ToString::to_string).collect();
+    Ok(Output::of_several(cli, errors, || {
+        if cli.json {
+            outlines.to_json(&limits)
+        } else {
+            outlines.to_text(&limits)
         }
-    })
+    }))
 }
 
 /// Standard input is always read this way: a range of it could not be followed
@@ -681,6 +795,30 @@ fn print_symbol(
     }
 }
 
+/// Symbols of a directory, or several of a file.
+fn print_symbols(cli: &Cli, request: &Request) -> Result<Output, Failure> {
+    let limits = cli.limits();
+    let answers = cli.config();
+    let answers = answers.and_then(|config| lookup::lookup(request, &config));
+    let answers = answers.map_err(|error| Failure::new(Some("symbol"), error))?;
+    let code = answers.missing().next().map(|one| one.error.code);
+    let code = code.map_or(ExitCode::Success, ErrorCode::exit_code);
+    Ok(if cli.json {
+        Output {
+            stdout: (answers.to_json(request, &limits) + "\n").into(),
+            stderr: String::new(),
+            code,
+        }
+    } else {
+        let missing = answers.missing();
+        Output {
+            stderr: missing.map(|one| one.to_text(request, &limits)).collect(),
+            stdout: answers.to_text(&limits).into(),
+            code,
+        }
+    })
+}
+
 /// Can fail with something to choose from as well.
 fn print_diff(cli: &Cli, args: &DiffArgs) -> Result<Vec<u8>, Failure> {
     let limits = cli.limits();
@@ -708,16 +846,7 @@ fn print_diff(cli: &Cli, args: &DiffArgs) -> Result<Vec<u8>, Failure> {
 fn answer(cli: &Cli) -> Result<Vec<u8>, Error> {
     let limits = cli.limits();
     match &cli.command {
-        Command::Outline { file, skip } => {
-            // The process ends soon, which frees the syntax tree at once.
-            let listing = ManuallyDrop::new(outline::outline(file, *skip, &cli.config()?)?);
-            Ok(if cli.json {
-                json_line(&listing.to_envelope(file, &limits))
-            } else {
-                listing.to_text(file, &limits).into()
-            })
-        }
-        Command::Read(_) | Command::Symbol { .. } | Command::Diff(_) => {
+        Command::Read(_) | Command::Outline { .. } | Command::Symbol { .. } | Command::Diff(_) => {
             unreachable!("run() handles it")
         }
         Command::Search(args) => {

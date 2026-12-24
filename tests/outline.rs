@@ -56,7 +56,7 @@ fn listed(json: &Value) -> Vec<String> {
 #[test]
 fn every_language_agrees_with_its_annotated_sample() {
     let samples = samples();
-    assert_eq!(samples.len(), 14);
+    assert_eq!(samples.len(), 15);
     for (path, expected) in samples {
         let file = path.to_str().unwrap();
         let json = run(Path::new("."), &["outline", file, "--max-chars", "1000000"]);
@@ -661,7 +661,7 @@ fn files_it_cannot_outline_are_refused_with_the_right_code() {
         (&["large.rs"], "io", "10 MB"),
         (&["a.rs"], "binary", "binary"),
         (&["missing.rs"], "io", "cannot read"),
-        (&["."], "io", "directory"),
+        (&["missing"], "io", "cannot read"),
         (&["b.rs", "--skip", "1"], "usage", "1 symbol"),
         (&["b.rs", "--skip", "x"], "usage", "--skip"),
     ];

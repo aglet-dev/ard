@@ -164,6 +164,12 @@ impl Budget {
         Some(shown)
     }
 
+    /// Takes characters for text that was fitted by other means.
+    pub fn spend(&mut self, chars: usize) {
+        self.used = self.used.saturating_add(chars);
+        self.exhausted |= self.used >= self.max_chars;
+    }
+
     /// Like `admit_chars`, for text of several lines, to which the line limit does
     /// not apply.
     pub fn admit_block(&mut self, prefix_chars: usize, chars: usize) -> Option<usize> {
@@ -171,6 +177,22 @@ impl Budget {
         let shown = self.admit_chars(prefix_chars, chars);
         self.max_line_len = max_line_len;
         shown
+    }
+
+    /// The same budget for one line, of which this many characters are wanted.
+    pub fn for_line(&self, chars: usize) -> Self {
+        Self {
+            max_line_len: chars,
+            ..self.clone()
+        }
+    }
+
+    /// Goes on after what another one has handed out.
+    pub fn after(self, other: &Self) -> Self {
+        Self {
+            max_line_len: self.max_line_len,
+            ..other.clone()
+        }
     }
 
     /// Refuses everything from now on, to stop at a better place than the end.

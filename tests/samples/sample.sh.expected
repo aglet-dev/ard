@@ -1,0 +1,76 @@
+6-7 variable PREFIX
+8-8 variable VERSION
+8-8 variable REPO
+9-9 variable API_TOKEN
+10-10 variable sizes
+11-11 variable LIMIT
+12-12 variable options
+15-15 variable plain
+15-15 variable other
+17-23 function log
+25-25 function die
+27-34 function usage
+36-38 function has_command
+40-45 function in_directory
+47-56 function tool::build
+58-70 function detect-platform
+73-75 function trace
+78-78 function trace
+81-87 function outer
+  82-85 function outer::inner
+89-98 function read_config
+100-102 function remove_old
+104-115 function main
+117-271 function doctor
+  122-136 block doctor::if
+  142-156 block doctor::if
+  162-176 block doctor::if
+  182-196 block doctor::if
+  202-216 block doctor::if
+  222-236 block doctor::if
+  242-256 block doctor::if
+273-288 function prepare_linux
+290-305 function prepare_macos
+307-322 function prepare_windows
+324-331 function write_completion_bash
+333-340 function write_completion_zsh
+342-349 function write_completion_fish
+351-358 function write_completion_elvish
+360-371 function wait_for_port
+372-372 function test_port
+374-385 function wait_for_file
+386-386 function test_file
+388-399 function wait_for_process
+400-400 function test_process
+402-409 function retry
+411-412 function confirm
+413-418 function join_by
+420-427 function trim
+429-430 function lower
+431-436 function upper
+438-445 function contains
+447-448 function is_root
+449-454 function require
+456-463 function with_lock
+465-466 function timestamp
+467-472 function color
+474-481 function spinner
+483-484 function backup
+485-490 function restore
+492-499 function rotate
+501-502 function verify
+503-508 function sign
+510-517 function publish
+519-520 function notify
+521-521 function fetch
+522-522 function checksum
+523-523 function unpack
+524-524 function link
+525-525 function clean
+526-526 function version
+527-527 variable BUILD
+528-528 variable ARCHIVE
+529-529 variable LOG_FILE
+530-530 variable TIMEOUT
+531-531 variable RETRIES
+532-532 variable MIRROR

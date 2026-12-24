@@ -30,8 +30,9 @@ fn help_tells_an_agent_which_command_to_use() {
     let (_, guide) = help.split_once("Which command to use:").unwrap();
     for part in [
         "ard search PATTERN",
+        "ard outline [DIR]",
         "ard outline FILE",
-        "ard symbol FILE NAME",
+        "ard symbol NAME...",
         "ard read FILE -s 40 -e 80",
         "ard search PATTERN -W",
         "a.rs:10-40,80-95",
@@ -56,11 +57,10 @@ fn help_tells_an_agent_which_command_to_use() {
 
 #[test]
 fn usage_errors_go_to_stderr_without_json() {
-    let cases: [&[&str]; 7] = [
+    let cases: [&[&str]; 6] = [
         &[],
         &["--bogus"],
         &["read"],
-        &["outline"],
         &["symbol", "a.rs"],
         &["a.rs", "--col", "5"],
         &["--max-chars", "0", "read", "a.rs"],
@@ -125,7 +125,7 @@ fn json_after_a_double_dash_belongs_to_the_command() {
 
 #[test]
 fn planned_commands_fail_and_say_so() {
-    for name in ["batch", "pack", "mcp"] {
+    for name in ["batch", "mcp"] {
         let json = json_error(&ard(&[name, "a.rs", "--json"]).output().unwrap(), "usage");
         assert_eq!(json["command"], name);
         let message = json["error"]["message"].as_str().unwrap();

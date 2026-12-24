@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use std::fmt::Write;
 use std::fs::{self, File};
 use std::io;
+use std::ops::RangeInclusive;
 use std::path::Path;
 
 use serde::Serialize;
@@ -172,6 +173,31 @@ pub(crate) fn read_spans(
     scan_file(path, &in_order(spans), None, 1, budget, config)
 }
 
+/// Reads a part of one line, to which the line limit does not apply.
+pub(crate) fn read_columns(
+    path: &Path,
+    line: usize,
+    columns: RangeInclusive<usize>,
+    budget: Budget,
+    config: &Config,
+) -> Result<(Reading, Budget), Error> {
+    let span = Span {
+        start: line,
+        end: Some(line),
+    };
+    let wanted = columns.end() + 1 - columns.start();
+    let for_line = budget.for_line(wanted);
+    let (mut reading, used) = scan_file(path, &[span], None, *columns.start(), for_line, config)?;
+    // What comes after the part in its line was not asked for.
+    if let [line] = &mut reading.data.lines[..]
+        && line.text.chars().count() == wanted
+    {
+        line.truncated_chars = 0;
+        reading.hidden.clear();
+    }
+    Ok((reading, budget.after(&used)))
+}
+
 /// `last` replaces the ranges by the last lines of the file. `spans` holds at
 /// least one, in the order of the file.
 fn scan_file(
@@ -184,7 +210,15 @@ fn scan_file(
 ) -> Result<(Reading, Budget), Error> {
     spans.iter().try_for_each(|span| span.check())?;
     let failed = |error| cannot_read(path, &error);
-    let mut file = open(path).map_err(failed)?;
+    let mut file = open(path).map_err(|error| {
+        let mut error = failed(error);
+        if path.is_dir()
+            && let Some(command) = command_line(&resume::outline_args(path))
+        {
+            error.message += &format!("; list it with '{command}'");
+        }
+        error
+    })?;
     let format = Format::of(path, &mut file).map_err(failed)?;
     let is_raw = config.raw || (format == Some(Format::Notebook) && col > 1);
     let mut note = None;
@@ -521,6 +555,17 @@ impl Reading {
     pub(crate) fn push_section(&self, out: &mut String, path: &Path, limits: &Overrides) {
         *out += &self.header(limits);
         out.push('\n');
+        self.push_lines_and_cuts(out, path, limits);
+    }
+
+    /// The numbered lines, and commands for the ends of long ones. Returns
+    /// whether there are such commands.
+    pub(crate) fn push_lines_and_cuts(
+        &self,
+        out: &mut String,
+        path: &Path,
+        limits: &Overrides,
+    ) -> bool {
         match self.view {
             Some(view) => self.push_document(out, view, limits),
             None => self.push_lines(out, limits),
@@ -533,6 +578,7 @@ impl Reading {
             push_end_of_code(out, limits);
         }
         push_cut_lines(out, &cut, path, limits);
+        !cut.is_empty()
     }
 
     /// The command for the outline, if lines were left out.
