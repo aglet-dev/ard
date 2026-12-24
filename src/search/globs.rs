@@ -245,7 +245,8 @@ mod tests {
     fn backslashes_separate_directories_on_windows() {
         assert_eq!(searched("", &[r"src\*.rs"]), ["src/d.rs"]);
         assert_eq!(searched("", &[r"!src\lib"]).len(), 5);
-        assert_eq!(searched("", &[r"src\\[x\]\*"]), [""; 0]);
+        // A bracket of a name is still escaped.
+        assert_eq!(searched("", &[r"src\\[x\]\*"]), ["src/[x]/#g"]);
         assert_eq!(searched("", &[r"src/\[x\]/*"]), ["src/[x]/#g"]);
     }
 }
