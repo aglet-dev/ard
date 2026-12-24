@@ -343,6 +343,10 @@ fn a_path_is_told_from_a_name() {
         assert_eq!(code, 2, "{args:?}");
         assert!(error.starts_with("error: cannot read 'missing"), "{error}");
     }
+    let (code, _, error) = run(&dir, &["symbol", "open", "only", "src/a.rs"]);
+    assert_eq!(code, 2);
+    let expected = "the path comes before the names: ard symbol src/a.rs open only";
+    assert!(error.contains(expected), "{error}");
     for args in [&["symbol", ""][..], &["symbol", "src", "::"]] {
         let (code, _, error) = run(&dir, args);
         assert_eq!(code, 2, "{args:?}");
