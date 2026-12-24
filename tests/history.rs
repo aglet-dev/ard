@@ -257,6 +257,44 @@ fn an_old_notebook_is_shown_as_its_cells() {
 }
 
 #[test]
+fn parts_of_old_data_and_documents_are_found() {
+    let repo = Repo::git("old_data");
+    repo.write(
+        "Cargo.lock",
+        "[[package]]\nname = \"serde\"\nversion = \"1.0.1\"\n",
+    );
+    repo.write("ci.yml", "jobs:\n  build:\n    run: make\n");
+    repo.write("a.md", "# Guide\n\n## Setup\n\nold\n");
+    repo.write("run.sh", "main() {\n  echo old\n}\n");
+    repo.commit(1, "Add files");
+    for file in ["Cargo.lock", "ci.yml", "a.md", "run.sh"] {
+        fs::remove_file(repo.root.join(file)).unwrap();
+    }
+
+    for (args, expected) in [
+        // Known by its name, which has no extension of its own.
+        (
+            ["HEAD:Cargo.lock", "serde.version"],
+            "HEAD:Cargo.lock:3 | key package[0]::version\n3\tversion = \"1.0.1\"\n",
+        ),
+        (
+            ["HEAD:ci.yml", "build.run"],
+            "HEAD:ci.yml:3 | key jobs::build::run\n3\t    run: make\n",
+        ),
+        (
+            ["HEAD:a.md", "Setup"],
+            "HEAD:a.md:3-5 | section Setup\n3\t## Setup\n4\t\n5\told\n",
+        ),
+        (
+            ["HEAD:run.sh", "main"],
+            "HEAD:run.sh:1-3 | function main\n1\tmain() {\n2\t  echo old\n3\t}\n",
+        ),
+    ] {
+        assert_eq!(repo.ard(&["symbol", args[0], args[1]]), expected);
+    }
+}
+
+#[test]
 fn revisions_can_be_written_as_git_takes_them() {
     let repo = Repo::git("revision_forms");
     repo.write("a.txt", "1\n");

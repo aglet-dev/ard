@@ -58,8 +58,9 @@ impl Language {
     /// Judges by the extension alone. A `.h` file counts as C here; see
     /// `refine`.
     pub fn of(path: &Path) -> Option<Self> {
-        // Lock files with names of their own, and files without an extension.
-        match path.file_name()?.to_str()? {
+        // Lock files with names of their own, and files without an extension. Of
+        // `HEAD:Cargo.lock`, the name comes after the revision.
+        match path.file_name()?.to_str()?.rsplit(':').next()? {
             "Cargo.lock" | "poetry.lock" | "uv.lock" | "pdm.lock" | "Pipfile" => {
                 return Some(Self::Toml);
             }
