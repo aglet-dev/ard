@@ -343,10 +343,15 @@ fn a_path_is_told_from_a_name() {
         assert_eq!(code, 2, "{args:?}");
         assert!(error.starts_with("error: cannot read 'missing"), "{error}");
     }
-    let (code, _, error) = run(&dir, &["symbol", "open", "only", "src/a.rs"]);
-    assert_eq!(code, 2);
-    let expected = "the path comes before the names: ard symbol src/a.rs open only";
-    assert!(error.contains(expected), "{error}");
+    // In the order of grep, the path comes last.
+    let expected = run(&dir, &["symbol", "src/a.rs", "open", "only"]);
+    assert_eq!(expected.0, 0);
+    assert_eq!(run(&dir, &["symbol", "open", "only", "src/a.rs"]), expected);
+    for path in ["missing.rs", "missing/"] {
+        let (code, _, error) = run(&dir, &["symbol", "open", path]);
+        assert_eq!(code, 2, "{path}");
+        assert!(error.starts_with("error: cannot read 'missing"), "{error}");
+    }
     for args in [&["symbol", ""][..], &["symbol", "src", "::"]] {
         let (code, _, error) = run(&dir, args);
         assert_eq!(code, 2, "{args:?}");
@@ -361,6 +366,38 @@ fn a_path_is_told_from_a_name() {
         assert_eq!(code, 2, "{args:?}");
         assert!(error.contains("--line"), "{error}");
     }
+}
+
+#[test]
+fn a_directory_can_come_last_unless_a_symbol_has_its_name() {
+    let dir = project("lookup_directory_last");
+    for names in [&["Writer"][..], &["Reader", "Writer"], &["absent"]] {
+        let first = run(&dir, &[&["symbol", "src"], names].concat());
+        let last = run(&dir, &[&["symbol"], names, &["src"]].concat());
+        assert_eq!(first, last);
+        assert!(!last.2.contains("'src' "), "{}", last.2);
+    }
+    let (_, json) = run_json(&dir, &["symbol", "Writer", "other"]);
+    assert_eq!(json["data"]["path"], "other");
+    assert_eq!(json["data"]["total_candidates"], 0);
+
+    // `only` is a function, so both are names, as they have always been.
+    write(&dir, &[("only/d.rs", "fn inside() {}\n")]);
+    let (code, out, note) = run(&dir, &["symbol", "Writer", "only"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("fn only()") && out.contains("struct Writer"));
+    assert_eq!(
+        note,
+        "note: 'only' was taken for the name of a symbol; to look in the directory: \
+         ard symbol only Writer\n"
+    );
+    // Not the last one, and there can only be one.
+    let (code, _, error) = run(&dir, &["symbol", "open", "src", "other"]);
+    assert_eq!(code, 1);
+    assert!(
+        error.contains("no symbol 'src' in 'other'; it is a directory, but one path"),
+        "{error}"
+    );
 }
 
 #[test]

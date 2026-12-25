@@ -68,6 +68,9 @@ pub struct Line {
     pub text: String,
     /// Characters left out after `text`.
     pub truncated_chars: usize,
+    /// This is one match and not the line, so nothing is missing before it.
+    #[serde(skip)]
+    is_piece: bool,
 }
 
 #[derive(Debug)]
@@ -161,7 +164,7 @@ impl Page {
     ) {
         let is_hit = |line: &&scan::Line| line.hit.is_some();
         let hits: Vec<usize> = lines.iter().filter(is_hit).map(|line| line.n).collect();
-        let context = self.query.context;
+        let context = (self.query.before, self.query.after);
         let source = Source::new(path, &hits, context).unwrap_or_else(|| {
             let last = lines.last().map_or(0, |line| line.n);
             let windows = hits.iter().map(|n| Part::window(*n, context, last));
@@ -212,6 +215,57 @@ impl Page {
             if self.is_full {
                 return;
             }
+        }
+    }
+
+    /// Adds each match in a line by itself. Returns `false` if they do not fit
+    /// together. Of the first line, as many are shown as there is room for.
+    fn show_pieces(&mut self, path: &Path, file: usize, line: &scan::Line) -> bool {
+        let is_first = self.budget.used() == 0;
+        let mut budget = self.budget.clone();
+        let mut fitted: Vec<Line> = Vec::new();
+        let mut cut = Vec::new();
+        for piece in &line.pieces {
+            let shown = &self.result.data.files[file].lines;
+            let mut prefix = self.number(line.n, true).len();
+            if shown.is_empty() && fitted.is_empty() {
+                prefix += self.result.labels[file].chars().count() + 1;
+            }
+            let total = piece.text.chars().count() + piece.dropped;
+            let Some(shown) = budget.admit_chars(prefix, total) else {
+                if !is_first {
+                    return false;
+                }
+                cut.push(piece.start + 1);
+                break;
+            };
+            if shown < total {
+                cut.push(piece.start + shown + 1);
+            }
+            fitted.push(Line {
+                n: line.n,
+                match_col: Some(piece.start + 1),
+                col: piece.start + 1,
+                text: piece.text.chars().take(shown).collect(),
+                truncated_chars: total - shown,
+                is_piece: true,
+            });
+        }
+        self.budget = budget;
+        self.result.data.files[file].lines.extend(fitted);
+        let cut = cut.into_iter().map(|col| {
+            let resume = Resume::Column { line: line.n, col };
+            (path.to_owned(), resume)
+        });
+        self.result.cut.extend(cut);
+        true
+    }
+
+    fn number(&self, n: usize, is_match: bool) -> String {
+        if self.config.no_line_numbers {
+            String::new()
+        } else {
+            number(n, is_match)
         }
     }
 
@@ -319,7 +373,7 @@ impl Page {
             ..part.clone()
         });
         for line in lines {
-            let mut prefix = number(line.n, line.hit.is_some()).len();
+            let mut prefix = self.number(line.n, line.hit.is_some()).len();
             if before.is_none() {
                 prefix += self.result.labels[file].chars().count() + 1;
             }
@@ -360,6 +414,7 @@ impl Page {
             col: start + 1,
             text: text.collect(),
             truncated_chars: total - start - shown,
+            is_piece: false,
         })
     }
 }
@@ -420,8 +475,8 @@ impl Found for Page {
                 return;
             }
             // Context ends where another match begins.
-            let first = lines[hit].n.saturating_sub(self.query.context);
-            let last = lines[hit].n.saturating_add(self.query.context);
+            let first = lines[hit].n.saturating_sub(self.query.before);
+            let last = lines[hit].n.saturating_add(self.query.after);
             while lines[from].n < first {
                 from += 1;
             }
@@ -430,7 +485,12 @@ impl Found for Page {
                 to += 1;
             }
             let index = *file.get_or_insert_with(|| self.add_file(path, encoding));
-            if !self.show(path, index, &lines[from..to], hit - from, None) {
+            let fits = if self.query.only_matching {
+                self.show_pieces(path, index, &lines[hit])
+            } else {
+                self.show(path, index, &lines[from..to], hit - from, None)
+            };
+            if !fits {
                 self.stop_in(index);
                 return;
             }
@@ -473,10 +533,12 @@ fn mark_before(skipped: usize) -> String {
     }
 }
 
+/// Without its number.
 impl fmt::Display for Line {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&number(self.n, self.match_col.is_some()))?;
-        f.write_str(&mark_before(self.col - 1))?;
+        if !self.is_piece {
+            f.write_str(&mark_before(self.col - 1))?;
+        }
         let rest = crate::budget::ClippedLine {
             text: &self.text,
             truncated_chars: self.truncated_chars,
@@ -530,6 +592,9 @@ impl SearchResult {
                     let _ = writeln!(out, "{heading}");
                 } else if self.query.has_gaps() && is_apart(before, line.n) {
                     let _ = writeln!(out, "{GAP}");
+                }
+                if !limits.no_line_numbers {
+                    out += &number(line.n, line.match_col.is_some());
                 }
                 let _ = writeln!(out, "{line}");
                 before = Some(line.n);

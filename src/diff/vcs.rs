@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 use super::git::Git;
 use super::jj::Jj;
 use super::patch::FilePatch;
+use crate::lookup::is_name_before_file;
 use crate::model::{Error, ErrorCode};
 use crate::resume::{command_line, operand};
 
@@ -282,12 +283,40 @@ impl Request {
     }
 }
 
+/// Fails for a name with a directory after it.
+pub fn check_not_in_directory(first: &OsStr, second: &OsStr) -> Result<(), Error> {
+    if Path::new(first).symlink_metadata().is_ok() || !Path::new(second).is_dir() {
+        return Ok(());
+    }
+    let command: [OsString; 4] = [
+        "ard".into(),
+        "symbol".into(),
+        operand(Path::new(second)),
+        first.into(),
+    ];
+    Err(usage(format!(
+        "a name can only be looked for in one file, and '{}' is a directory; to see which file \
+         has it: {}",
+        second.display(),
+        command_line(&command).unwrap_or_default()
+    )))
+}
+
+/// A file, then a name in it. The other order is fine if it is clear.
 pub fn file_and_name<'a>(
     args: impl Iterator<Item = &'a OsString>,
 ) -> Result<(Option<PathBuf>, Option<String>), Error> {
     let mut args = args;
-    let file = args.next().map(PathBuf::from);
-    let name = args.next().map(|name| name.to_string_lossy().into_owned());
+    let (mut file, mut name) = (args.next(), args.next());
+    if let (Some(first), Some(second)) = (file, name) {
+        if is_name_before_file(first, second) {
+            (file, name) = (name, file);
+        } else {
+            check_not_in_directory(first, second)?;
+        }
+    }
+    let file = file.map(PathBuf::from);
+    let name = name.map(|name| name.to_string_lossy().into_owned());
     if let Some(name) = &name
         && name.starts_with("--")
     {

@@ -1,3 +1,4 @@
+mod habits;
 mod shim_calls;
 
 use std::ffi::{OsStr, OsString};
@@ -122,6 +123,7 @@ enum Command {
           ard read a.rs b.rs -n 30      the first 30 lines of each\n\n\
         With -N, the code is printed as it is in the file. The first line still tells where\n\
         it starts and ends, and a line such as '-- lines 80-95' starts the next range.\n\n\
+        -20 is short for -n 20, as in head, and -n +20 starts at line 20, as in tail.\n\n\
         Output that does not fit the budget ends with the command that continues it.\n\
         Files that are not UTF-8 or UTF-16 with a byte order mark are decoded with a\n\
         guessed encoding, which the first line names. Invalid bytes in UTF-8 text are\n\
@@ -195,8 +197,9 @@ enum Command {
           ard symbol open                in all source files below this directory\n  \
           ard symbol src/net open close  in one directory, for two names\n  \
           ard symbol a.rs open           in one file\n\n\
-        The first of several arguments is the path if there is such a file or directory.\n\
-        If it is a name all the same, put '.' before it.\n\n\
+        The first of several arguments is the path if there is such a file or directory,\n\
+        or else the last one, unless a symbol has that name. If the path is a name all\n\
+        the same, put '.' before the names.\n\n\
         NAME is a name such as 'open', or a qualified one such as 'Reader::open' or\n\
         'Reader.open'. '::open' is only the outermost one. If several symbols have the\n\
         name, they are listed and the exit code is 3. If none has it, the parts of long\n\
@@ -211,7 +214,7 @@ enum Command {
         header in C or an extension in Swift."
     )]
     Symbol {
-        /// Names of symbols; before them, the file or directory to look in
+        /// Names of symbols; before or after them, the file or directory to look in
         #[arg(required = true, value_name = "NAME")]
         args: Vec<OsString>,
 
@@ -235,7 +238,11 @@ enum Command {
     },
 
     /// Find lines that match a regular expression
-    #[command(after_help = "\
+    #[command(
+        args_override_self = true,
+        override_usage = "ard search [OPTIONS] <PATTERN> [PATH]...\n       \
+                          ard search [OPTIONS] -e <PATTERN>... [PATH]...",
+        after_help = "\
         PATTERN has the syntax of the Rust regex crate and is matched against one line at\n\
         a time. It differs from that of grep:\n  \
           foo|bar     finds foo or bar; in grep that is foo\\|bar\n  \
@@ -243,6 +250,16 @@ enum Command {
           \\d \\w \\b    also work, for all of Unicode\n  \
           (?=x) \\1    look-around and backreferences do not exist\n\
         Use -F to search for plain text, and '--' before a pattern that starts with '-'.\n\n\
+        Commands written for grep or ripgrep mostly work as they are, such as\n\
+        ard search -rnE 'foo|bar' src --include='*.py' -A 3\n\
+        Options for what is the case anyway, such as -r, -n, -H, -h, -E, -P, -s and\n\
+        --color, change nothing. For what ard does not have, such as --column or -U, there\n\
+        is an error with the command that works. Some differ:\n  \
+          -m MAX    counts over all files, not in each\n  \
+          -L        lists files without a match; to follow links as in 'rg -L', use --follow\n  \
+          -c        counts matching lines, also with -o\n  \
+          -t, -g    a file has to pass both; neither holds for a file given as PATH\n  \
+          -R        follows symbolic links, but -r does not, as in grep\n\n\
         Results are in path order and always the same. Files that .gitignore or .ignore\n\
         exclude, hidden files, binary files and symbolic links are left out. Output that\n\
         does not fit the limits ends with the command that continues it. The first line\n\
@@ -250,19 +267,22 @@ enum Command {
         than you want to read, search for something narrower or in a subdirectory.\n\n\
         -l and -c print one file per line instead: 'src/a.rs', or 'src/a.rs:12' for 12\n\
         matching lines. Files without a match are left out. All others are listed, up to\n\
-        the character budget; here, -m and --skip count files. -c wins over -l.\n\n\
+        the character budget; here, -m and --skip count files. -L wins over -c, and -c\n\
+        over -l.\n\n\
         -g limits which files in a directory are searched. Quote it, and repeat it for\n\
         several globs; the last one that matches a file decides:\n  \
           -g '*.{ts,tsx}'         by name, on every level\n  \
           -g 'src/**/*.rs'        by path, from the current directory or from PATH\n  \
           -g src -g '!src/gen'    a directory, without a part of it\n\
         It only narrows: for ignored or hidden files, add --no-ignore or --hidden.\n\n\
-        A ':' after the line number marks a match, where lines of context are shown, too.\n\n\
+        A ':' after the line number marks a match, where lines of context are shown, too.\n\
+        -o shows no context.\n\n\
         -W shows the function or type around each match, each one once. Of one with more\n\
         than 100 lines, it shows the innermost block that is shorter, or else 3 lines on\n\
         each side of the match, below a line such as '@@ function run, lines 40-310'.\n\
         Outside of functions and in other files, Markdown included, it shows these 3 lines\n\
-        as well.")]
+        as well."
+    )]
     Search(SearchArgs),
 
     /// Show what changed in a git or jj repository
@@ -355,17 +375,22 @@ struct ReadArgs {
     files: Vec<OsString>,
 
     /// First line [default: 1]
-    #[arg(short, value_name = "START", value_parser = config::parse_limit)]
+    #[arg(short, long, value_name = "START", value_parser = config::parse_limit)]
     start: Option<NonZeroUsize>,
 
     /// Last line, included
-    #[arg(short, value_name = "END", value_parser = config::parse_limit)]
+    #[arg(short, long, value_name = "END", value_parser = config::parse_limit)]
     end: Option<NonZeroUsize>,
 
     /// Number of lines, instead of -e
-    #[arg(short = 'n', value_name = "LIMIT", value_parser = config::parse_limit)]
+    #[arg(short = 'n', long, value_name = "LIMIT", value_parser = config::parse_limit)]
     #[arg(conflicts_with = "end")]
     limit: Option<NonZeroUsize>,
+
+    /// Only the last N lines of a file
+    #[arg(long, value_name = "N", value_parser = config::parse_limit)]
+    #[arg(conflicts_with_all = ["start", "end", "limit", "col"])]
+    tail: Option<NonZeroUsize>,
 
     /// Print only line START, from column N on, without the line limit
     #[arg(long, value_name = "N", value_parser = config::parse_limit)]
@@ -377,7 +402,7 @@ struct ReadArgs {
     no_line_numbers: bool,
 
     /// Take the file as a log: print its start, its end and the errors in it
-    #[arg(long, conflicts_with_all = ["start", "end", "limit", "col", "raw"])]
+    #[arg(long, conflicts_with_all = ["start", "end", "limit", "tail", "col", "raw"])]
     log: bool,
 
     /// Show the JSON of a notebook as it is in the file
@@ -388,7 +413,7 @@ struct ReadArgs {
     at: At,
 }
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Clone)]
 struct At {
     /// Read the file as it was in this revision of git or jj
     #[arg(short = 'r', long = "revision", value_name = "REVISION")]
@@ -444,7 +469,7 @@ struct LogArgs {
     skip: usize,
 }
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Clone)]
 struct BlameArgs {
     /// A file, with the lines to look at if not all, as in a.rs:10-40,80-95
     #[arg(value_name = "FILE[:LINES]")]
@@ -485,7 +510,17 @@ impl FilterArgs {
 #[derive(clap::Args)]
 struct SearchArgs {
     /// Regular expression to look for
-    pattern: String,
+    #[arg(required_unless_present = "patterns")]
+    pattern: Option<OsString>,
+
+    /// Look for this pattern, too; with -e, all other arguments are paths
+    #[arg(
+        short = 'e',
+        long = "regexp",
+        value_name = "PATTERN",
+        allow_hyphen_values = true
+    )]
+    patterns: Vec<String>,
 
     /// Files or directories to search [default: the current directory]
     #[arg(value_name = "PATH")]
@@ -499,29 +534,77 @@ struct SearchArgs {
     #[arg(short, long)]
     count: bool,
 
+    /// List the files without a match
+    #[arg(short = 'L', long = "files-without-match")]
+    lacking: bool,
+
+    /// Print nothing; the exit code is 0 if there is a match, else 1
+    #[arg(short, long)]
+    quiet: bool,
+
     /// Search only files that GLOB matches, or with '!GLOB' only others
     #[arg(short = 'g', long = "glob", value_name = "GLOB")]
     globs: Vec<String>,
+
+    /// Search only files of this type, such as rust, py or ts, as in ripgrep
+    #[arg(short = 't', long = "type", value_name = "TYPE")]
+    types: Vec<String>,
+
+    /// Leave out files of this type
+    #[arg(short = 'T', long = "type-not", value_name = "TYPE")]
+    types_not: Vec<String>,
 
     /// Print the whole function or type that each match is in
     #[arg(short = 'W', long = "function-context")]
     whole: bool,
 
     /// Lines of context on each side of a match [default: 0, or 3 with -W]
-    #[arg(short = 'C', value_name = "N")]
+    #[arg(short = 'C', long, value_name = "N")]
     context: Option<usize>,
 
+    /// Lines of context after a match, whatever -C says
+    #[arg(short = 'A', long = "after-context", value_name = "N")]
+    after: Option<usize>,
+
+    /// Lines of context before a match, whatever -C says
+    #[arg(short = 'B', long = "before-context", value_name = "N")]
+    before: Option<usize>,
+
+    /// Print only what matches of each line, every match on a line of its own
+    #[arg(short, long)]
+    only_matching: bool,
+
+    /// Find the lines that do not match
+    #[arg(short = 'v', long = "invert-match")]
+    invert: bool,
+
     /// Ignore case
-    #[arg(short)]
+    #[arg(short, long)]
     ignore_case: bool,
 
+    /// Ignore case unless PATTERN has an uppercase letter
+    #[arg(short = 'S', long)]
+    smart_case: bool,
+
     /// Take PATTERN as plain text
-    #[arg(short = 'F')]
+    #[arg(short = 'F', long = "fixed-strings")]
     fixed: bool,
+
+    /// Match only whole words
+    #[arg(short = 'w', long = "word-regexp")]
+    words: bool,
+
+    /// Match only whole lines
+    #[arg(short = 'x', long = "line-regexp")]
+    whole_line: bool,
+
+    /// Print no line numbers
+    #[arg(short = 'N', long = "no-line-number")]
+    no_line_numbers: bool,
 
     /// Matching lines to print, over all files [env: ARD_MAX_MATCHES] [default: 20]; with -l
     /// and -c, files [default: all]
-    #[arg(short, value_name = "MAX", value_parser = config::parse_limit)]
+    #[arg(short, long = "max-count", value_name = "MAX", value_parser = config::parse_limit)]
     max_matches: Option<NonZeroUsize>,
 
     /// Pass over the first N matching lines; files with -l and -c
@@ -535,6 +618,14 @@ struct SearchArgs {
     /// Search hidden files, too; .git only together with --no-ignore
     #[arg(long)]
     hidden: bool,
+
+    /// Follow symbolic links in directories
+    #[arg(long)]
+    follow: bool,
+
+    /// Go down at most N levels of directories; 1 is for the files right in PATH
+    #[arg(long, value_name = "N")]
+    max_depth: Option<usize>,
 }
 
 #[derive(clap::Args)]
@@ -598,17 +689,81 @@ impl DiffArgs {
 impl SearchArgs {
     /// Counts say all that names do.
     fn listing(&self) -> Option<Listing> {
-        if self.count {
+        if self.lacking {
+            Some(Listing::Lacking)
+        } else if self.count {
             Some(Listing::Counts)
         } else {
             self.names.then_some(Listing::Names)
         }
+    }
+
+    fn query(&self) -> Result<Query, Error> {
+        let usage = |message: &str| Error::new(ErrorCode::Usage, message);
+        let mut paths = self.paths.clone();
+        let mut patterns = self.patterns.clone();
+        if let Some(first) = &self.pattern {
+            if patterns.is_empty() {
+                let pattern = first.to_str().map(str::to_owned);
+                patterns.push(pattern.ok_or_else(|| usage("the pattern is not valid Unicode"))?);
+            } else {
+                paths.insert(0, first.into());
+            }
+        }
+        if paths.iter().any(|path| path == Path::new("-")) {
+            return Err(usage(
+                "standard input cannot be searched; use './-' for a file called '-'",
+            ));
+        }
+        if self.only_matching && self.invert && self.listing().is_none() {
+            return Err(usage(
+                "-o shows what matches, and with -v there is nothing that does; leave out one",
+            ));
+        }
+        let ignores_case = || {
+            self.smart_case
+                && !patterns
+                    .iter()
+                    .any(|one| search::has_uppercase(one, self.fixed))
+        };
+        let ignore_case = self.ignore_case || ignores_case();
+        let context = self
+            .context
+            .unwrap_or_else(|| Query::default_context(self.whole));
+        // Several of them are one regular expression.
+        let (pattern, fixed) = match &patterns[..] {
+            [one] => (one.clone(), self.fixed),
+            _ => (search::any_of(&patterns, self.fixed), false),
+        };
+        Ok(Query {
+            pattern,
+            paths,
+            globs: Globs::new(self.globs.clone())?.with_types(&self.types, &self.types_not)?,
+            listing: self.listing(),
+            before: self.before.unwrap_or(context),
+            after: self.after.unwrap_or(context),
+            whole: self.whole,
+            only_matching: self.only_matching,
+            ignore_case,
+            fixed,
+            words: self.words,
+            whole_line: self.whole_line,
+            invert: self.invert,
+            skip: self.skip,
+            no_ignore: self.no_ignore,
+            hidden: self.hidden,
+            follow: self.follow,
+            max_depth: self.max_depth,
+        })
     }
 }
 
 impl ReadArgs {
     /// The lines given by options, which hold for every file.
     fn selection(&self) -> Selection {
+        if let Some(count) = self.tail {
+            return Selection::Last { count: count.get() };
+        }
         let start = self.start.map_or(1, NonZeroUsize::get);
         if let Some(col) = self.col {
             let col = col.get();
@@ -618,6 +773,11 @@ impl ReadArgs {
         let end = self.end.map(NonZeroUsize::get);
         let end = end.or(self.limit.map(last_of));
         Selection::Lines { start, end }
+    }
+
+    fn has_no_selection(&self) -> bool {
+        let given = [self.start, self.end, self.limit, self.tail];
+        given.iter().all(Option::is_none)
     }
 
     fn places(&self) -> Result<Vec<Place>, Error> {
@@ -631,7 +791,7 @@ impl ReadArgs {
                 place.path = self.at.file(&place.path)?;
             }
         }
-        if self.start.or(self.end).or(self.limit).is_none() {
+        if self.has_no_selection() {
             return Ok(places);
         }
         match self.selection() {
@@ -640,7 +800,11 @@ impl ReadArgs {
             _ => {
                 return Err(Error::new(
                     ErrorCode::Usage,
-                    "--col reads one line of one file, given with -s",
+                    if self.tail.is_some() {
+                        "--tail reads the end of one file, given without lines"
+                    } else {
+                        "--col reads one line of one file, given with -s"
+                    },
                 ));
             }
         }
@@ -715,6 +879,16 @@ fn main() -> std::process::ExitCode {
     }
     let command = name_command(&mut args);
     let json = wants_json(&args);
+    if let CommandName::Known(Some(name)) = command
+        && let Some(index) = args.iter().skip(1).position(|arg| arg == name)
+    {
+        // Options before the name are those of all commands.
+        let given = args.split_off(index + 2);
+        match habits::translate(&Cli::command(), name, &given) {
+            Ok(own) => args.extend(own),
+            Err(error) => return report_failure(Failure::new(Some(name), error), json).into(),
+        }
+    }
     let result = match command {
         CommandName::Mistyped(error) => Err(Failure::new(Some("read"), error)),
         CommandName::Known(name) => match Cli::try_parse_from(&args) {
@@ -754,10 +928,17 @@ fn run(cli: &Cli, name: Option<&'static str>) -> Result<Output, Failure> {
             filter: filter.filter(),
             ..request
         };
+        let config = cli.config().map_err(|error| Failure::new(name, error))?;
+        let request = request.with_directory_last(&config);
         return match (request.file(), &request.names[..]) {
             (Some(file), [symbol]) => print_symbol(cli, file, symbol, *line).map(Output::from),
             _ => print_symbols(cli, &request),
         };
+    }
+    if let Command::Search(args) = &cli.command
+        && args.quiet
+    {
+        return find_quietly(cli, args).map_err(|error| Failure::new(name, error));
     }
     if let Command::Log(args) = &cli.command {
         return print_history(cli, args).map(Output::from);
@@ -834,6 +1015,20 @@ fn print_places(cli: &Cli, args: &ReadArgs) -> Result<Output, Error> {
     }))
 }
 
+/// Only the exit code tells, also with --json.
+fn find_quietly(cli: &Cli, args: &SearchArgs) -> Result<Output, Error> {
+    let is_found = search::is_found(&args.query()?, &cli.config()?)?;
+    let code = if is_found {
+        ExitCode::Success
+    } else {
+        ErrorCode::NotFound.exit_code()
+    };
+    Ok(Output {
+        code,
+        ..Output::from(Vec::new())
+    })
+}
+
 fn print_outlines(cli: &Cli, request: &outlines::Request) -> Result<Output, Error> {
     let limits = cli.limits();
     // The process ends soon, which frees the syntax trees at once.
@@ -871,7 +1066,7 @@ fn print_log(
     let digest = match path {
         Some(path) => digest::read_file(path, config)?,
         None if args.at.revision.is_some() => return usage("-r needs the name of a file"),
-        None if args.start.or(args.end).or(args.limit).is_some() => {
+        None if !args.has_no_selection() => {
             return usage(
                 "standard input is read once and as a whole; save the output to a file to read \
                  parts of it",
@@ -900,6 +1095,7 @@ impl Cli {
                 Command::Symbol {
                     no_line_numbers, ..
                 } => *no_line_numbers,
+                Command::Search(args) => args.no_line_numbers,
                 _ => false,
             },
             raw: matches!(&self.command, Command::Read(args) if args.raw),
@@ -971,6 +1167,15 @@ fn print_history(cli: &Cli, args: &LogArgs) -> Result<Vec<u8>, Failure> {
 
 fn print_blame(cli: &Cli, args: &BlameArgs) -> Result<Vec<u8>, Failure> {
     let limits = cli.limits();
+    // The order that grep takes them in can only be meant one way.
+    let mut args = args.clone();
+    if let Some(name) = &args.name
+        && lookup::is_name_before_file(&args.file, OsStr::new(name))
+    {
+        let name = args.file.to_string_lossy().into_owned();
+        args.file = args.name.replace(name).unwrap_or_default().into();
+    }
+    let args = &args;
     let mut place = Place::parse(&places::undo_git_bash(&args.file));
     place.path = args
         .at
@@ -1009,7 +1214,10 @@ fn print_symbols(cli: &Cli, request: &Request) -> Result<Output, Failure> {
     } else {
         let missing = answers.missing();
         Output {
-            stderr: missing.map(|one| one.to_text(request, &limits)).collect(),
+            stderr: missing
+                .map(|one| one.to_text(request, &limits))
+                .chain(request.directory_note())
+                .collect(),
             stdout: answers.to_text(&limits).into(),
             code,
         }
@@ -1056,27 +1264,7 @@ fn answer(cli: &Cli) -> Result<Vec<u8>, Error> {
             };
             let env = |name: &str| std::env::var_os(name);
             let config = Config::resolve(&limits, OnInvalid::Reject, env)?;
-            if args.paths.iter().any(|path| path == Path::new("-")) {
-                return Err(Error::new(
-                    ErrorCode::Usage,
-                    "standard input cannot be searched; use './-' for a file called '-'",
-                ));
-            }
-            let query = Query {
-                pattern: args.pattern.clone(),
-                paths: args.paths.clone(),
-                globs: Globs::new(args.globs.clone())?,
-                listing: args.listing(),
-                context: args
-                    .context
-                    .unwrap_or_else(|| Query::default_context(args.whole)),
-                whole: args.whole,
-                ignore_case: args.ignore_case,
-                fixed: args.fixed,
-                skip: args.skip,
-                no_ignore: args.no_ignore,
-                hidden: args.hidden,
-            };
+            let query = args.query()?;
             if query.listing.is_some() {
                 let result = search::list(&query, args.max_matches, &config)?;
                 return Ok(if cli.json {
@@ -1186,12 +1374,16 @@ fn name_command(args: &mut Vec<OsString>) -> CommandName {
 /// second file.
 fn mistyped_command(arg: &OsStr) -> Option<Error> {
     let name = arg.to_str()?;
-    let command = similar::closest(name, COMMANDS.into_iter().chain(PLANNED))?;
+    let other = habits::other_name(name).map(str::to_owned);
+    let command = other.or_else(|| {
+        let command = similar::closest(name, COMMANDS.into_iter().chain(PLANNED))?;
+        Some(format!("ard {command}"))
+    })?;
     let missing = std::fs::symlink_metadata(name).err()?;
     (missing.kind() == io::ErrorKind::NotFound).then(|| {
         Error::new(
             ErrorCode::Io,
-            format!("no file or command is called '{name}'; did you mean 'ard {command}'?"),
+            format!("no file or command is called '{name}'; did you mean '{command}'?"),
         )
     })
 }
@@ -1205,21 +1397,6 @@ fn wants_json(args: &[OsString]) -> bool {
         .any(|arg| arg == OsStr::new("--json"))
 }
 
-/// Whether an option was refused that chooses files in grep or ripgrep.
-fn is_filter_of_grep(message: &str) -> bool {
-    let options = [
-        "--include",
-        "--exclude",
-        "--exclude-dir",
-        "--type",
-        "--iglob",
-        "-t",
-    ];
-    let is_refused =
-        |name: &&str| message.starts_with(&format!("error: unexpected argument '{name}'"));
-    options.iter().any(is_refused)
-}
-
 /// Handles clap's early exits: `--help`, `--version` and usage errors.
 fn report_parse_error(error: &clap::Error, command: Option<&'static str>, json: bool) -> ExitCode {
     let mut text = error.render().to_string();
@@ -1229,11 +1406,14 @@ fn report_parse_error(error: &clap::Error, command: Option<&'static str>, json: 
         let end = text.find("\n\n").unwrap_or(text.len());
         text.insert_str(end, hint);
     }
-    if command == Some("search") && is_filter_of_grep(&text) {
-        // Replaces advice to search for the option as text.
-        let start = text.find("\n\n").unwrap_or(text.len());
-        let end = text.find("\n\nUsage:").unwrap_or(text.len());
-        let hint = "\n\n  tip: to search only some files, use -g '*.rs', and -g '!tests' to leave some out";
+    if let Some(start) = text.find("\n\n  tip: to pass '") {
+        // An unknown option is seldom meant as a value.
+        let end = text[start + 2..].find("\n\n");
+        let end = end.map_or(text.len(), |length| start + 2 + length);
+        let hint = match command {
+            Some("search") => "\n\n  tip: put '--' before a pattern that starts with '-'",
+            _ => "",
+        };
         text.replace_range(start..end, hint);
     }
     if !error.use_stderr() {

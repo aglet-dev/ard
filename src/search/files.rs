@@ -1,4 +1,5 @@
-//! Lists the files with a match, instead of the matching lines.
+//! Lists the files with a match, or those without, instead of the matching
+//! lines.
 
 use std::ffi::OsString;
 use std::fmt::Write;
@@ -22,9 +23,12 @@ pub enum Listing {
     Names,
     /// Name and number of matching lines, as in `src/a.rs:12`.
     Counts,
+    /// Names of the files that have no match.
+    Lacking,
 }
 
-/// The `data` object of `ard search -l --json` and `ard search -c --json`.
+/// The `data` object of `ard search -l --json`, `-c --json` and `-L --json`. For
+/// `-L`, the files are those without a match, and no lines are counted.
 #[derive(Debug, Serialize)]
 pub struct FilesData {
     pub pattern: String,
@@ -94,6 +98,7 @@ impl Files {
 
     pub fn finish(self) -> FilesResult {
         let paths = self.query.path_names();
+        let is_lacking = self.query.listing == Some(Listing::Lacking);
         let remaining_files = self.tally.files - self.query.skip - self.files.len();
         FilesResult {
             data: FilesData {
@@ -103,7 +108,7 @@ impl Files {
                 first_file: self.query.skip + 1,
                 more: remaining_files > 0,
                 remaining_files,
-                total_matches: self.tally.matches,
+                total_matches: if is_lacking { 0 } else { self.tally.matches },
                 total_files: self.tally.files,
                 unreadable: self.tally.unreadable,
                 files: self.files,
@@ -149,9 +154,10 @@ impl Found for Files {
         }
         self.chars_left = self.chars_left.saturating_sub(cost);
         self.lines.push(line);
+        let is_lacking = self.query.listing == Some(Listing::Lacking);
         self.files.push(FileCount {
             path: path.to_string_lossy().into_owned(),
-            matches,
+            matches: if is_lacking { 0 } else { matches },
         });
     }
 }
@@ -201,11 +207,22 @@ impl FilesResult {
         let ending = if data.total_matches == 1 { "" } else { "es" };
         let matches = format!("{at_least}{} match{ending}", data.total_matches);
         let shown = data.files.len();
+        let is_lacking = self.query.listing == Some(Listing::Lacking);
         if shown == data.total_files {
-            return format!("{matches} in {}", plural(shown, "file"));
+            let files = plural(shown, "file");
+            return if is_lacking {
+                format!("{at_least}{files} without a match")
+            } else {
+                format!("{matches} in {files}")
+            };
         }
+        let what = if is_lacking {
+            "without a match".to_owned()
+        } else {
+            format!("with {matches}")
+        };
         format!(
-            "file{} {} of {at_least}{} with {matches}{}",
+            "file{} {} of {at_least}{} {what}{}",
             if shown == 1 { "" } else { "s" },
             line_range(data.first_file, data.first_file + shown - 1),
             data.total_files,

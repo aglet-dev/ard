@@ -62,54 +62,99 @@ pub struct Query {
     /// `list` needs to know what to print of each file. `search`, which prints
     /// lines, does not look at this.
     pub listing: Option<Listing>,
-    /// Lines shown on each side of a match.
-    pub context: usize,
-    /// Show the function or type that a match is in. `context` then only
-    /// matters where there is none, or where it is long.
+    /// Lines shown before a match.
+    pub before: usize,
+    /// Lines shown after a match.
+    pub after: usize,
+    /// Show the function or type that a match is in. `before` and `after` then
+    /// only matter where there is none, or where it is long.
     pub whole: bool,
+    /// Show only what the pattern matches of each line. There is no context.
+    pub only_matching: bool,
     pub ignore_case: bool,
     /// The pattern is plain text.
     pub fixed: bool,
+    /// A match must not go on as part of a longer word.
+    pub words: bool,
+    /// The pattern has to match a whole line.
+    pub whole_line: bool,
+    /// Look for the lines that the pattern does not match.
+    pub invert: bool,
     /// Matches to pass over, which an earlier search has shown; files with a
     /// match in `list`.
     pub skip: usize,
     pub no_ignore: bool,
     pub hidden: bool,
+    /// Enter directories and read files that symbolic links lead to.
+    pub follow: bool,
+    /// How far to go down: 1 for the files right in a directory.
+    pub max_depth: Option<usize>,
 }
 
 /// Fails with `NotFound` if there is no match.
 pub fn search(query: &Query, config: &Config) -> Result<SearchResult, Error> {
+    let query = &query.without_unused();
+    let regex = compile(query)?;
+    check_negated(query, config)?;
     let mut page = Page::new(query, config);
-    run(query, compile(query)?, config, &mut page)?;
+    run(query, regex, config, &mut page)?;
     if page.has_matches() {
         return Ok(page.finish());
     }
     Err(nothing_to_show(query, config, page.tally()))
 }
 
-/// Lists the files with a match, at most `limit` of them. Fails with
-/// `NotFound` if there is none.
+/// Lists the files with a match, or those without, at most `limit` of them.
+/// Fails with `NotFound` if there is none.
 pub fn list(
     query: &Query,
     limit: Option<NonZeroUsize>,
     config: &Config,
 ) -> Result<FilesResult, Error> {
+    let regex = compile(query)?;
+    check_negated(query, config)?;
     let mut files = Files::new(query, limit, config);
-    run(query, compile(query)?, config, &mut files)?;
+    run(query, regex, config, &mut files)?;
     if !files.is_empty() {
         return Ok(files.finish());
     }
     Err(nothing_to_show(query, config, files.tally()))
 }
 
+/// Whether something matches, for when only the exit code is asked for. Fails
+/// if the pattern would match in grep, since a plain no would mislead.
+pub fn is_found(query: &Query, config: &Config) -> Result<bool, Error> {
+    let regex = compile(query)?;
+    check_negated(query, config)?;
+    let mut tally = Tally::default();
+    run(query, regex, config, &mut tally)?;
+    if tally.matches > 0 {
+        return Ok(true);
+    }
+    let mut message = format!("no match for '{}'", on_one_line(&query.pattern));
+    if let Some(unreadable) = tally.unreadable_note() {
+        return Err(Error::new(
+            ErrorCode::Io,
+            format!("{message}, but {unreadable}"),
+        ));
+    }
+    if push_grep_hint(&mut message, query, config) {
+        return Err(Error::new(ErrorCode::Usage, message));
+    }
+    Ok(false)
+}
+
 fn run(query: &Query, regex: Regex, config: &Config, found: &mut impl Found) -> Result<(), Error> {
-    let needle = Needle::new(
-        regex,
-        &query.pattern,
-        query.context,
-        found.wanted(),
-        Budget::new(config).head_chars(),
-    );
+    let needle = Needle {
+        before: query.before,
+        after: query.after,
+        invert: query.invert,
+        lacking: query.listing == Some(Listing::Lacking),
+        pieces: query.only_matching.then_some(config.max_chars.get()),
+        max_kept: found.wanted(),
+        max_chars: Budget::new(config).head_chars(),
+        ..Needle::new(regex, &query.pattern)
+    };
     let roots = query.roots();
     for root in &roots {
         match search_root(query, root, &needle, found) {
@@ -135,7 +180,13 @@ fn search_root(
     found: &mut impl Found,
 ) -> Result<(), Error> {
     let failed = |error| cannot_read(root, &error);
-    let kind = fs::metadata(root).map_err(failed)?;
+    let kind = fs::metadata(root).map_err(|error| {
+        let mut error = failed(error);
+        if let Some(instead) = query.with_glob_for(root) {
+            push_command(&mut error.message, "for a glob, use -g", &instead);
+        }
+        error
+    })?;
     if kind.is_dir() {
         search_tree(query, root, needle, found);
         return Ok(());
@@ -163,9 +214,20 @@ fn build(query: &Query) -> Result<Regex, regex::Error> {
     } else {
         query.pattern.clone()
     };
-    let mut builder = RegexBuilder::new(&pattern);
-    builder.multi_line(true).case_insensitive(query.ignore_case);
-    builder.build()
+    let build = |pattern: &str| {
+        let mut builder = RegexBuilder::new(pattern);
+        builder.multi_line(true).case_insensitive(query.ignore_case);
+        builder.build()
+    };
+    // By itself first, as `a)(b` would become valid inside of a group.
+    let regex = build(&pattern)?;
+    if query.whole_line {
+        build(&format!("^(?:{pattern})$"))
+    } else if query.words {
+        build(&format!(r"\b{{start-half}}(?:{pattern})\b{{end-half}}"))
+    } else {
+        Ok(regex)
+    }
 }
 
 fn compile(query: &Query) -> Result<Regex, Error> {
@@ -187,6 +249,50 @@ fn compile(query: &Query) -> Result<Regex, Error> {
     })
 }
 
+/// One regular expression that finds what any of the patterns does.
+pub fn any_of(patterns: &[String], fixed: bool) -> String {
+    let parts = patterns.iter().map(|pattern| {
+        if fixed {
+            regex::escape(pattern)
+        } else if pattern.contains("(?") {
+            // Flags such as `(?i)` must not reach the others.
+            format!("(?:{pattern})")
+        } else {
+            pattern.clone()
+        }
+    });
+    parts.collect::<Vec<_>>().join("|")
+}
+
+/// Whether a pattern asks for an uppercase letter. Those in `\S` or `\pL` and
+/// in the name of a group do not count.
+pub fn has_uppercase(pattern: &str, fixed: bool) -> bool {
+    if fixed {
+        return pattern.contains(char::is_uppercase);
+    }
+    let mut chars = pattern.chars().peekable();
+    let mut before = ' ';
+    while let Some(c) = chars.next() {
+        let is_name = (before == '(' && c == '?') && chars.clone().find(|c| *c != 'P') == Some('<');
+        if is_name {
+            chars.by_ref().find(|c| *c == '>');
+        } else if c == '\\' {
+            let class = chars.next();
+            if matches!(class, Some('p' | 'P' | 'x' | 'u' | 'U' | 'b'))
+                && chars.peek() == Some(&'{')
+            {
+                chars.by_ref().find(|c| *c == '}');
+            } else if matches!(class, Some('p' | 'P')) {
+                chars.next();
+            }
+        } else if c.is_uppercase() {
+            return true;
+        }
+        before = c;
+    }
+    false
+}
+
 /// Searches for what the pattern may have meant for grep, likely ones first.
 fn grep_readings(query: &Query) -> Vec<(Query, Regex)> {
     let readings = grep_syntax::readings(&query.pattern).into_iter();
@@ -205,22 +311,64 @@ fn grep_readings(query: &Query) -> Vec<(Query, Regex)> {
     valid.collect()
 }
 
+/// `a\|b` is no error here, but finds a `|`. If the lines or files without a
+/// match are asked for, that leaves out nothing and does not show. So this
+/// fails if the pattern matches nothing at all, but would in grep.
+fn check_negated(query: &Query, config: &Config) -> Result<(), Error> {
+    let is_negated = query.invert || query.listing == Some(Listing::Lacking);
+    if !is_negated || query.fixed || !grep_syntax::looks_like_grep(&query.pattern) {
+        return Ok(());
+    }
+    let plain = Query {
+        invert: false,
+        listing: None,
+        ..query.clone()
+    };
+    let finds = |query: &Query| count(query, build(query).ok()?, config);
+    if finds(&plain).is_some() {
+        return Ok(());
+    }
+    let readings = grep_readings(&plain).into_iter();
+    let Some((reading, _)) = readings
+        .into_iter()
+        .find(|(query, _)| finds(query).is_some())
+    else {
+        return Ok(());
+    };
+    let mut message = format!(
+        "nothing matches '{}', so there is nothing to leave out",
+        on_one_line(&query.pattern)
+    );
+    let meant = Query {
+        pattern: reading.pattern,
+        ..query.clone()
+    };
+    let label = format!("{}; probably meant", grep_explanation(&query.pattern));
+    push_command(&mut message, &label, &meant);
+    Err(Error::new(ErrorCode::Usage, message))
+}
+
+fn grep_explanation(pattern: &str) -> &'static str {
+    if grep_syntax::has_escaped_or(pattern) {
+        r"\| is a literal | here, and a plain | means 'or'"
+    } else {
+        r"\+ \? \{ \} are literal characters here, unlike in grep"
+    }
+}
+
 /// For a pattern without a match: says that it looks written for grep, and
 /// which command finds what was probably meant. That is tried first, since the
 /// pattern can be read in more than one way. Returns whether it finds anything.
 fn push_grep_hint(message: &mut String, query: &Query, config: &Config) -> bool {
-    if query.fixed || !grep_syntax::looks_like_grep(&query.pattern) {
+    let is_negated = query.invert || query.listing == Some(Listing::Lacking);
+    if is_negated || query.fixed || !grep_syntax::looks_like_grep(&query.pattern) {
         return false;
     }
     let readings = grep_readings(query);
     let Some((likely, _)) = readings.first() else {
         return false;
     };
-    let explanation = if grep_syntax::has_escaped_or(&query.pattern) {
-        r"\| is a literal | here, and a plain | means 'or'"
-    } else {
-        r"\+ \? \{ \} are literal characters here, unlike in grep"
-    };
+    let explanation = grep_explanation(&query.pattern);
     let likely = on_one_line(&likely.pattern);
     let first_found = |readings: &[(Query, Regex)]| {
         readings.iter().find_map(|(query, regex)| {
@@ -228,10 +376,11 @@ fn push_grep_hint(message: &mut String, query: &Query, config: &Config) -> bool 
             Some((query.clone(), plural(matches, "matching line")))
         })
     };
+    let without_globs = format!("without {}, this finds", query.globs.options());
     let mut action = "this finds";
     let mut found = first_found(&readings);
     if found.is_none() && !query.globs.is_empty() {
-        action = "without -g, this finds";
+        action = &without_globs;
         let without = |(query, regex): (Query, Regex)| (query.without_globs(), regex);
         let readings: Vec<_> = readings.into_iter().map(without).collect();
         found = first_found(&readings);
@@ -245,25 +394,32 @@ fn push_grep_hint(message: &mut String, query: &Query, config: &Config) -> bool 
     found.is_some()
 }
 
-/// For a search without a match: whether `-g` is the reason.
+/// For a search without a match: whether `-g` or `-t` is the reason.
 fn push_glob_hint(message: &mut String, query: &Query, config: &Config) {
+    let options = query.globs.options();
     let query = query.without_globs();
     let found = build(&query).ok();
     match found.and_then(|regex| count(&query, regex, config)) {
         Some((matches, files)) => {
-            let matches = plural(matches, "matching line");
             let files = plural(files, "file");
-            let label = format!("without -g, this finds {matches} in {files}");
+            let found = if query.listing == Some(Listing::Lacking) {
+                files
+            } else {
+                format!("{} in {files}", plural(matches, "matching line"))
+            };
+            let label = format!("without {options}, this finds {found}");
             push_command(message, &label, &query);
         }
-        None => *message += "\nthere is no match without -g either",
+        None => *message += &format!("\nthere is no match without {options} either"),
     }
 }
 
 /// Explains why there is nothing to show, and what might help.
 fn nothing_to_show(query: &Query, config: &Config, tally: &Tally) -> Error {
     if tally.matches > 0 {
-        let count = if query.listing.is_some() {
+        let count = if query.listing == Some(Listing::Lacking) {
+            plural(tally.files, "file") + " without a match"
+        } else if query.listing.is_some() {
             plural(tally.files, "file") + " with a match"
         } else {
             plural(tally.matches, "matching line")
@@ -271,17 +427,25 @@ fn nothing_to_show(query: &Query, config: &Config, tally: &Tally) -> Error {
         let message = format!("cannot skip {}: there are only {count}", query.skip);
         return Error::new(ErrorCode::Usage, message);
     }
-    let mut message = format!("no match for '{}'", on_one_line(&query.pattern));
+    let what = match query.listing {
+        Some(Listing::Lacking) => "no file without a match for",
+        _ if query.invert => "no line without a match for",
+        _ => "no match for",
+    };
+    let mut message = format!("{what} '{}'", on_one_line(&query.pattern));
     let mut code = ErrorCode::NotFound;
     // Files are searched if they are given as such.
     let has_globs = !query.globs.is_empty() && query.roots().iter().any(|root| root.is_dir());
     let is_left_empty = has_globs && tally.listed == 0;
+    let options = query.globs.options();
     if is_left_empty {
-        message += "; no file in the directories searched passes -g";
+        message += &format!("; no file in the directories searched passes {options}");
     } else if has_globs {
+        // "-g lets through", but "-g and -t let through".
+        let lets = if options.contains(' ') { "let" } else { "lets" };
         message += &match tally.listed {
-            1 => " in the only file that -g lets through".to_owned(),
-            count => format!(" in the {count} files that -g lets through"),
+            1 => format!(" in the only file that {options} {lets} through"),
+            count => format!(" in the {count} files that {options} {lets} through"),
         };
     }
     if let Some(unreadable) = tally.unreadable_note() {
@@ -317,7 +481,8 @@ fn nothing_to_show(query: &Query, config: &Config, tally: &Tally) -> Error {
         let finds_files = |no_ignore: &bool| skips_files(query, 0, *no_ignore, true);
         let no_ignore = [query.no_ignore, true].into_iter().find(finds_files);
         if let Some(no_ignore) = no_ignore {
-            let label = "-g matches hidden files, which were left out; to search them too";
+            let label = "matches hidden files, which were left out; to search them too";
+            let label = &format!("{options} {label}");
             let query = Query {
                 no_ignore,
                 hidden: true,
@@ -355,6 +520,9 @@ fn walk_with(query: &Query, root: &Path, enters_git: bool) -> WalkBuilder {
         hidden: query.hidden,
     };
     let mut builder = crate::files::walk(root, filter);
+    builder
+        .follow_links(query.follow)
+        .max_depth(query.max_depth);
     let passes_globs = query.globs.filter(root);
     builder.filter_entry(move |entry| {
         let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
@@ -363,9 +531,22 @@ fn walk_with(query: &Query, root: &Path, enters_git: bool) -> WalkBuilder {
     builder
 }
 
+/// Whether a followed link leads back to a directory above it.
+fn is_loop(error: &ignore::Error) -> bool {
+    match error {
+        ignore::Error::Loop { .. } => true,
+        ignore::Error::WithPath { err, .. }
+        | ignore::Error::WithDepth { err, .. }
+        | ignore::Error::WithLineNumber { err, .. } => is_loop(err),
+        _ => false,
+    }
+}
+
 /// `None` for an entry that is no regular file.
 fn as_file(entry: Result<ignore::DirEntry, ignore::Error>) -> Option<Result<PathBuf, String>> {
     match entry {
+        // The files below were found on the way there.
+        Err(error) if is_loop(&error) => None,
         Err(error) => Some(Err(error.to_string())),
         Ok(entry) => {
             let is_file = entry.file_type().is_some_and(|kind| kind.is_file());
@@ -566,9 +747,30 @@ impl Query {
         }
     }
 
+    /// The same search without what has no meaning for it.
+    fn without_unused(&self) -> Self {
+        let mut query = self.clone();
+        if query.only_matching {
+            query.whole = false;
+            (query.before, query.after) = (0, 0);
+        }
+        query
+    }
+
+    /// What was probably meant if `root` is no file, but a glob in quotes.
+    fn with_glob_for(&self, root: &Path) -> Option<Self> {
+        let glob = root.to_str().filter(|text| text.contains('*'))?;
+        let paths = self.paths.iter().filter(|path| *path != root);
+        Some(Self {
+            paths: paths.cloned().collect(),
+            globs: self.globs.and(glob).ok()?,
+            ..self.clone()
+        })
+    }
+
     /// Whether the output says where lines are missing in between.
     fn has_gaps(&self) -> bool {
-        self.whole || self.context > 0
+        self.whole || self.before > 0 || self.after > 0
     }
 
     /// Lines of context if none are asked for.
@@ -584,15 +786,22 @@ impl Query {
                 options.push(name.into());
             }
         };
-        // These two only matter for lines.
+        // Some only matter for lines.
         let prints_lines = self.listing.is_none();
+        flag("-L", self.listing == Some(Listing::Lacking));
         flag("-l", self.listing == Some(Listing::Names));
         flag("-c", self.listing == Some(Listing::Counts));
         flag("-W", self.whole && prints_lines);
+        flag("-o", self.only_matching && prints_lines);
+        flag("-N", limits.no_line_numbers && prints_lines);
+        flag("-v", self.invert);
         flag("-i", self.ignore_case);
         flag("-F", self.fixed);
+        flag("-w", self.words);
+        flag("-x", self.whole_line);
         flag("--no-ignore", self.no_ignore);
         flag("--hidden", self.hidden);
+        flag("--follow", self.follow);
         let mut option = |name: &str, value: Option<usize>| {
             if let Some(value) = value {
                 options.push(name.into());
@@ -600,13 +809,22 @@ impl Query {
             }
         };
         let some = |limit: Option<NonZeroUsize>| limit.map(NonZeroUsize::get);
-        let is_default = self.context == Self::default_context(self.whole);
-        option("-C", (!is_default && prints_lines).then_some(self.context));
+        let default = Self::default_context(self.whole);
+        let has_context = prints_lines && !self.only_matching;
+        let context = |lines: usize| (has_context && lines != default).then_some(lines);
+        if self.before == self.after {
+            option("-C", context(self.before));
+        } else {
+            option("-B", context(self.before));
+            option("-A", context(self.after));
+        }
+        option("--max-depth", self.max_depth);
         option("-m", some(limits.max_matches));
         option("--skip", (self.skip > 0).then_some(self.skip));
         option("--max-chars", some(limits.max_chars));
         option("--max-line-len", some(limits.max_line_len));
 
+        options.extend(self.globs.type_args());
         for glob in self.globs.texts() {
             if glob.starts_with('-') {
                 options.push(format!("--glob={glob}").into());
@@ -627,5 +845,37 @@ impl Query {
             args.extend(options);
         }
         args
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn letters_that_stand_for_a_class_or_a_name_are_not_uppercase() {
+        for pattern in [
+            "foo",
+            r"\S+\Wfoo",
+            r"\pLfoo",
+            r"\p{Lu}",
+            r"\x{AB}",
+            "(?P<Name>foo)",
+            "(?<Name>foo)",
+        ] {
+            assert!(!has_uppercase(pattern, false), "{pattern}");
+        }
+        for pattern in ["Foo", "[A-Z]", r"\\S", "(?P<name>F)", r"\bFoo"] {
+            assert!(has_uppercase(pattern, false), "{pattern}");
+        }
+        assert!(has_uppercase(r"\S", true));
+    }
+
+    #[test]
+    fn flags_of_one_pattern_do_not_reach_the_next() {
+        let any = |patterns: [&str; 2], fixed| any_of(&patterns.map(str::to_owned), fixed);
+        assert_eq!(any(["a", "b|c"], false), "a|b|c");
+        assert_eq!(any(["(?i)a", "b"], false), "(?:(?i)a)|b");
+        assert_eq!(any(["a.b", "("], true), r"a\.b|\(");
     }
 }

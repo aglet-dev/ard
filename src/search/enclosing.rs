@@ -8,6 +8,9 @@ use crate::blocks::LONG;
 use crate::language::Language;
 use crate::syntax::{self, Kind, Symbol};
 
+/// Lines before and after a match.
+type Context = (usize, usize);
+
 /// Lines that are shown for one or more matches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Part {
@@ -27,10 +30,10 @@ pub struct Owner {
 
 impl Part {
     /// The lines near a match.
-    pub fn window(n: usize, context: usize, last: usize) -> Self {
+    pub fn window(n: usize, (before, after): Context, last: usize) -> Self {
         Self {
-            start: n.saturating_sub(context).max(1),
-            end: n.saturating_add(context).min(last),
+            start: n.saturating_sub(before).max(1),
+            end: n.saturating_add(after).min(last),
             symbol: None,
         }
     }
@@ -55,7 +58,7 @@ pub struct Source {
 impl Source {
     /// `matches` are line numbers in ascending order. Returns `None` for a file
     /// whose symbols cannot be told.
-    pub fn new(path: &Path, matches: &[usize], context: usize) -> Option<Self> {
+    pub fn new(path: &Path, matches: &[usize], context: Context) -> Option<Self> {
         Language::with_symbols(path).ok()?;
         let outline = syntax::parse(path).ok()?;
         let parts = matches
@@ -71,7 +74,7 @@ impl Source {
 /// What to show for a match in line `n`: the function or type that holds it if
 /// that is not long, else the smallest block of it that does, else the lines
 /// next to the match. In Markdown, always the latter.
-fn part_of(symbols: &[Symbol], n: usize, context: usize, last: usize) -> Part {
+fn part_of(symbols: &[Symbol], n: usize, context: Context, last: usize) -> Part {
     let length = |symbol: &&Symbol| symbol.end - symbol.start;
     let is_short = |symbol: &&Symbol| length(symbol) < LONG;
     let holding = symbols.iter().filter(|symbol| symbol.holds(n));
@@ -160,7 +163,7 @@ mod tests {
     }
 
     fn shown(symbols: &[Symbol], matches: &[usize]) -> Vec<(usize, usize, Option<String>)> {
-        let parts = matches.iter().map(|n| part_of(symbols, *n, 3, 1000));
+        let parts = matches.iter().map(|n| part_of(symbols, *n, (3, 3), 1000));
         let parts = merge(parts).into_iter();
         parts
             .map(|part| {
