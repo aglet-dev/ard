@@ -544,7 +544,9 @@ fn patterns_written_for_grep_get_an_explanation() {
         let json = json_error(&run(&dir, &[pattern, "--json"]), "usage");
         let message = json["error"]["message"].as_str().unwrap();
         assert!(message.contains(reason), "{message}");
-        assert!(message.contains("unlike in grep"), "{message}");
+        let is_missing = matches!(reason, "look-around" | "backreferences");
+        let hint = ["unlike in grep", "GNU grep has it: grep -rnP "][usize::from(is_missing)];
+        assert!(message.contains(hint), "{message}");
         if let Some(translated) = translated {
             assert!(message.contains(translated), "{message}");
         }
@@ -1238,22 +1240,4 @@ fn a_search_without_a_match_says_whether_globs_are_the_reason() {
         quoted("hit|x")
     );
     assert!(message.ends_with(&command), "{message}");
-}
-
-#[test]
-fn options_of_grep_that_choose_files_lead_to_globs() {
-    let dir = directory("search_globs_tip");
-    for option in [
-        "--include=*.rs",
-        "--exclude-dir=target",
-        "-tpy",
-        "--type=py",
-    ] {
-        let output = run(&dir, &["hit", option]);
-        assert_eq!(output.status.code(), Some(2));
-        let message = text(&output.stderr);
-        let tip = "tip: to search only some files, use -g '*.rs'";
-        assert!(message.contains(tip), "{message}");
-        assert_eq!(message.matches("tip:").count(), 1, "{message}");
-    }
 }

@@ -14,7 +14,7 @@ use crate::budget::{Budget, elide_middle};
 use crate::config::{Config, Overrides};
 use crate::content::Content;
 use crate::diff::patch::unquote;
-use crate::diff::vcs::{failure, path_from_bytes, usage};
+use crate::diff::vcs::{check_not_in_directory, failure, path_from_bytes, usage};
 use crate::encoding;
 use crate::model::{Envelope, Error};
 use crate::places::Place;
@@ -93,6 +93,9 @@ struct Subject {
 
 pub fn blame(query: &Query, config: &Config) -> Result<Blame, NotFound> {
     let given = &query.place.path;
+    if let Some(name) = &query.name {
+        check_not_in_directory(given.as_os_str(), OsStr::new(name))?;
+    }
     let (subject, mut content) = open(given)?;
     let mut position = None;
     let spans = match &query.name {

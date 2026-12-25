@@ -19,16 +19,24 @@ const BLOCK_BYTES: usize = 64 * 1024;
 /// What to look for, and how much of it to keep.
 #[derive(Debug, Clone)]
 pub struct Needle {
-    regex: Regex,
+    pub(super) regex: Regex,
     /// The pattern can tell the start or end of the text from that of a line,
     /// so each line has to be searched as a text of its own.
-    line_by_line: bool,
-    /// Lines kept on each side of a match.
-    context: usize,
+    pub(super) line_by_line: bool,
+    /// Lines kept before a match.
+    pub before: usize,
+    /// Lines kept after a match.
+    pub after: usize,
+    /// A line matches if the pattern does not.
+    pub invert: bool,
+    /// A file counts as one match if no line of it matches, and otherwise not.
+    pub lacking: bool,
+    /// Keep each match in a line by itself, up to so many characters of a line.
+    pub pieces: Option<usize>,
     /// Matches in a file after which the others are only counted.
-    max_kept: usize,
+    pub max_kept: usize,
     /// Characters that can be shown of a line at most.
-    max_chars: usize,
+    pub max_chars: usize,
 }
 
 /// A matching line, or one near it. Only the part that can be shown is kept.
@@ -41,6 +49,18 @@ pub struct Line {
     pub skipped: usize,
     pub text: String,
     /// Characters after `text`.
+    pub dropped: usize,
+    /// The matches that are not empty, if they are wanted by themselves.
+    pub pieces: Vec<Piece>,
+}
+
+/// One match in a line. Only the part that can be shown is kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Piece {
+    /// Characters before it in the line.
+    pub start: usize,
+    pub text: String,
+    /// Characters of the match after `text`.
     pub dropped: usize,
 }
 
@@ -59,6 +79,7 @@ impl Line {
             skipped: 0,
             text: text.to_owned(),
             dropped: 0,
+            pieces: Vec::new(),
         }
     }
 }
@@ -95,15 +116,9 @@ pub enum Scanned {
 }
 
 impl Needle {
-    /// `pattern` is a valid regular expression, with `^` and `$` matching at
-    /// line breaks.
-    pub fn new(
-        regex: Regex,
-        pattern: &str,
-        context: usize,
-        max_kept: usize,
-        max_chars: usize,
-    ) -> Self {
+    /// Keeps every match as a whole, and no context. `pattern` is a valid
+    /// regular expression, with `^` and `$` matching at line breaks.
+    pub fn new(regex: Regex, pattern: &str) -> Self {
         // \A, \z and a group that turns multi-line mode off. A false alarm
         // only costs time.
         let flags_off = pattern.split("(?").skip(1).any(|group| {
@@ -113,9 +128,13 @@ impl Needle {
         Self {
             regex,
             line_by_line: flags_off || pattern.contains(r"\A") || pattern.contains(r"\z"),
-            context,
-            max_kept,
-            max_chars,
+            before: 0,
+            after: 0,
+            invert: false,
+            lacking: false,
+            pieces: None,
+            max_kept: usize::MAX,
+            max_chars: usize::MAX,
         }
     }
 
@@ -133,6 +152,16 @@ impl Needle {
 
     /// Searches one file. `buffer` is reused between files.
     pub fn scan(&self, path: &Path, buffer: &mut Vec<u8>) -> io::Result<Scanned> {
+        let mut scanned = self.scan_file(path, buffer)?;
+        if self.lacking
+            && let Scanned::Text { matches, .. } = &mut scanned
+        {
+            *matches = usize::from(*matches == 0);
+        }
+        Ok(scanned)
+    }
+
+    fn scan_file(&self, path: &Path, buffer: &mut Vec<u8>) -> io::Result<Scanned> {
         let mut file = File::open(path)?;
         buffer.clear();
         let limit = WHOLE_FILE_BYTES as u64 + 1;
@@ -259,7 +288,7 @@ impl<'a> Scanner<'a> {
                 };
                 self.lines.extend(self.before.drain(..));
                 self.keep(content, Some(hit));
-                self.after = self.needle.context;
+                self.after = self.needle.after;
             }
             self.matches += 1;
             at = line.end + 1;
@@ -283,6 +312,16 @@ impl<'a> Scanner<'a> {
         let regex = &self.needle.regex;
         let end_of_line = |from: usize| text[from..].find('\n').map_or(text.len(), |i| from + i);
         let mut start = at;
+        if self.needle.invert {
+            while start < text.len() {
+                let end = end_of_line(start);
+                if !regex.is_match(&text[start..end]) {
+                    return Some((start..end, 0..0));
+                }
+                start = end + 1;
+            }
+            return None;
+        }
         if !*line_by_line {
             let found = regex.find_at(text, at)?;
             // Nothing follows the last line break, not even an empty line.
@@ -320,7 +359,7 @@ impl<'a> Scanner<'a> {
         }
         let body = text.strip_suffix('\n').unwrap_or(text);
         self.n += body.bytes().filter(|byte| *byte == b'\n').count() + 1;
-        let context = self.needle.context;
+        let context = self.needle.before;
         let last: Vec<&str> = body.rsplit('\n').take(context).collect();
         for (index, line) in last.iter().enumerate().rev() {
             if self.before.len() == context {
@@ -332,8 +371,39 @@ impl<'a> Scanner<'a> {
     }
 
     fn keep(&mut self, line: &str, hit: Option<Hit>) {
-        self.lines.push(self.cut(self.n, line, hit));
+        let mut kept = self.cut(self.n, line, hit);
+        if let Some(room) = self.needle.pieces {
+            kept.pieces = self.pieces(line, room);
+        }
+        self.lines.push(kept);
         self.n += 1;
+    }
+
+    /// The matches in a line, up to a little more than `room` characters.
+    fn pieces(&self, line: &str, mut room: usize) -> Vec<Piece> {
+        let mut pieces = Vec::new();
+        let (mut at, mut chars) = (0, 0);
+        for found in self.needle.regex.find_iter(line) {
+            if found.is_empty() {
+                continue;
+            }
+            chars += line[at..found.start()].chars().count();
+            let length = found.as_str().chars().count();
+            let text: String = found.as_str().chars().take(self.needle.max_chars).collect();
+            pieces.push(Piece {
+                start: chars,
+                dropped: length - text.chars().count(),
+                text,
+            });
+            (at, chars) = (found.end(), chars + length);
+            // Even a match of one character takes a line of its own.
+            let shown = length.min(self.needle.max_chars);
+            room = room.saturating_sub(shown + 1);
+            if room == 0 {
+                break;
+            }
+        }
+        pieces
     }
 
     fn cut(&self, n: usize, line: &str, hit: Option<Hit>) -> Line {
@@ -351,6 +421,7 @@ impl<'a> Scanner<'a> {
             skipped,
             text,
             dropped,
+            pieces: Vec::new(),
         }
     }
 }
@@ -360,9 +431,14 @@ mod tests {
     use super::*;
     use regex::RegexBuilder;
 
-    fn needle(pattern: &str, context: usize) -> Needle {
+    fn needle(pattern: &str, before: usize, after: usize) -> Needle {
         let regex = RegexBuilder::new(pattern).multi_line(true).build().unwrap();
-        Needle::new(regex, pattern, context, usize::MAX, 300)
+        Needle {
+            before,
+            after,
+            max_chars: 300,
+            ..Needle::new(regex, pattern)
+        }
     }
 
     fn scan(needle: &Needle, blocks: &[&str]) -> Vec<Line> {
@@ -382,11 +458,11 @@ mod tests {
         let matches: Vec<bool> = lines
             .iter()
             .map(|line| line.strip_suffix('\r').unwrap_or(line))
-            .map(|line| needle.regex.is_match(line))
+            .map(|line| needle.regex.is_match(line) != needle.invert)
             .collect();
         (0..lines.len())
             .filter(|index| {
-                let near = index.saturating_sub(needle.context)..=index + needle.context;
+                let near = index.saturating_sub(needle.after)..=index + needle.before;
                 near.into_iter().any(|i| matches.get(i) == Some(&true))
             })
             .map(|index| (index + 1, matches[index]))
@@ -434,8 +510,12 @@ mod tests {
             "a.b|^b",
         ];
         for pattern in patterns {
-            for context in 0..4 {
-                let needle = needle(pattern, context);
+            for case in 0..32 {
+                let (before, after, invert) = (case % 4, case / 4 % 4, case >= 16);
+                let needle = Needle {
+                    invert,
+                    ..needle(pattern, before, after)
+                };
                 for text in texts {
                     let wanted = expected(&needle, text);
                     let counting = needle.counting();
@@ -447,7 +527,7 @@ mod tests {
                         let lines = scan(&needle, blocks).into_iter();
                         lines.map(|line| (line.n, line.hit.is_some())).collect()
                     };
-                    assert_eq!(found(&[text]), wanted, "{pattern:?} -C{context} {text:?}");
+                    assert_eq!(found(&[text]), wanted, "{pattern:?} {case} {text:?}");
                     for (index, _) in text.match_indices('\n') {
                         let (first, second) = text.split_at(index + 1);
                         assert_eq!(found(&[first, second]), wanted, "{pattern:?} {text:?}");
@@ -483,7 +563,7 @@ mod tests {
     #[test]
     fn a_long_line_keeps_the_part_around_the_match() {
         let text = format!("{}漢needle{}\n", "é".repeat(5000), "y".repeat(5000));
-        let lines = scan(&needle("needle", 0), &[&text]);
+        let lines = scan(&needle("needle", 0, 0), &[&text]);
         let line = &lines[0];
         assert_eq!(line.hit.unwrap().start, 5001);
         assert_eq!(
@@ -496,7 +576,7 @@ mod tests {
 
     #[test]
     fn matches_above_the_limit_are_only_counted() {
-        let mut needle = needle("a", 1);
+        let mut needle = needle("a", 1, 1);
         for (max_kept, kept) in [(2, &[1, 2, 3][..]), (0, &[])] {
             needle.max_kept = max_kept;
             let mut scanner = Scanner::new(&needle);
