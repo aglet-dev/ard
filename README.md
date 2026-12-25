@@ -20,8 +20,8 @@ needs nothing else.
 | macOS, Intel | `x86_64-apple-darwin.tar.gz` |
 | Windows, x86_64 | `x86_64-pc-windows-msvc.zip` |
 
-There is also a `x86_64-unknown-linux-gnu` package. It needs glibc 2.39, as in
-Ubuntu 24.04, and has no advantage otherwise.
+There is also a `x86_64-unknown-linux-gnu` package. It needs glibc 2.43, as in
+Ubuntu 26.04, and has no advantage otherwise.
 
 On Linux and macOS:
 
