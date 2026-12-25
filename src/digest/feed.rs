@@ -172,16 +172,16 @@ impl Splitter {
 
 /// Decodes line by line: on Windows, programs that write to the same pipe can
 /// use different encodings.
-struct LineDecoder {
+pub struct LineDecoder {
     detector: Option<EncodingDetector>,
 }
 
 impl LineDecoder {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self { detector: None }
     }
 
-    fn decode<'a>(&mut self, bytes: &'a [u8], totals: &mut Totals) -> Cow<'a, str> {
+    pub fn decode<'a>(&mut self, bytes: &'a [u8], totals: &mut Totals) -> Cow<'a, str> {
         if let Ok(text) = std::str::from_utf8(bytes) {
             return Cow::Borrowed(text);
         }

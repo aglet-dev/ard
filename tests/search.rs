@@ -693,7 +693,6 @@ fn binary_files_are_skipped_unless_named() {
 fn paths_that_cannot_be_searched_are_errors() {
     let dir = directory("search_errors");
     json_error(&run(&dir, &["x", "missing", "--json"]), "io");
-    json_error(&run(&dir, &["x", "-", "--json"]), "usage");
     json_error(&run(&dir, &["x", "-m", "0", "--json"]), "usage");
     json_error(&run(&dir, &["--json"]), "usage");
     assert_eq!(run(&dir, &["x"]).status.code(), Some(1));

@@ -25,6 +25,7 @@ ard diff                          # what changed in a git or jj repository
 ard log src/a.rs open_file        # commits that changed a file or a function
 ard blame src/a.rs:10-40          # which commit each line is from
 cargo test 2>&1 | ard             # start, end and errors of long output
+cargo test 2>&1 | ard search FAILED   # the lines of it that match
 ard read out.log --log            # the same for a saved log
 ```
 

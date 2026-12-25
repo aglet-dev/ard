@@ -10,6 +10,7 @@ pub mod digest;
 pub mod document;
 pub mod encoding;
 pub mod errors;
+pub mod feeder;
 pub mod files;
 pub mod history;
 pub mod language;

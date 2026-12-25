@@ -12,6 +12,7 @@ use std::process::exit;
 use ard::config::{self, Config, OnInvalid, Overrides};
 use ard::diff;
 use ard::digest;
+use ard::feeder::{self, Source};
 use ard::files::Filter;
 use ard::history::{blame, log, version};
 use ard::lookup::{self, Request};
@@ -333,7 +334,8 @@ struct SearchArgs {
     )]
     patterns: Vec<String>,
 
-    /// Files or directories to search [default: the current directory]
+    /// Files or directories to search, or '-' for standard input [default: what a pipe brings,
+    /// or else the current directory]
     #[arg(value_name = "PATH")]
     paths: Vec<PathBuf>,
 
@@ -434,6 +436,10 @@ struct SearchArgs {
     #[arg(long)]
     follow: bool,
 
+    /// As in grep: search the current directory if no path is given
+    #[arg(short, long, hide = true)]
+    recursive: bool,
+
     /// Go down at most N levels of directories; 1 is for the files right in PATH
     #[arg(long, value_name = "N")]
     max_depth: Option<usize>,
@@ -521,9 +527,21 @@ impl SearchArgs {
                 paths.insert(0, first.into());
             }
         }
-        if paths.iter().any(|path| path == Path::new("-")) {
+        let mut unread = None;
+        if paths.is_empty() {
+            match feeder::choose(self.asks_for_directory()) {
+                Source::Stdin => paths.push(search::STDIN.into()),
+                Source::Directory(what) => unread = what,
+            }
+        }
+        for path in &mut paths {
+            if cfg!(unix) && (path == "/dev/stdin" || path == "/dev/fd/0") {
+                *path = search::STDIN.into();
+            }
+        }
+        if paths.iter().any(|path| search::is_stdin(path)) && feeder::is_typed() {
             return Err(usage(
-                "standard input cannot be searched; use './-' for a file called '-'",
+                "standard input is a terminal; use './-' for a file called '-'",
             ));
         }
         if self.only_matching && self.invert && self.listing().is_none() {
@@ -565,7 +583,17 @@ impl SearchArgs {
             hidden: self.hidden,
             follow: self.follow,
             max_depth: self.max_depth,
+            unread,
+            piped: None,
         })
+    }
+
+    /// Options that have no meaning for standard input.
+    fn asks_for_directory(&self) -> bool {
+        let names = [&self.globs, &self.types, &self.types_not];
+        names.iter().any(|names| !names.is_empty())
+            || self.max_depth.is_some()
+            || [self.recursive, self.no_ignore, self.hidden, self.follow].contains(&true)
     }
 }
 
@@ -828,14 +856,17 @@ fn print_places(cli: &Cli, args: &ReadArgs) -> Result<Output, Error> {
 
 /// Only the exit code tells, also with --json.
 fn find_quietly(cli: &Cli, args: &SearchArgs) -> Result<Output, Error> {
-    let is_found = search::is_found(&args.query()?, &cli.config()?)?;
+    let query = args.query()?;
+    let is_found = search::is_found(&query, &cli.config()?)?;
     let code = if is_found {
         ExitCode::Success
     } else {
         ErrorCode::NotFound.exit_code()
     };
+    let hint = query.unread_hint().filter(|_| !cli.json);
     Ok(Output {
         code,
+        stderr: hint.map_or(String::new(), |hint| hint + "\n"),
         ..Output::from(Vec::new())
     })
 }
