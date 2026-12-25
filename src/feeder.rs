@@ -132,7 +132,7 @@ mod sys {
     use std::fs::{File, Metadata};
     use std::mem::ManuallyDrop;
     use std::os::fd::FromRawFd;
-    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    use std::os::unix::fs::FileTypeExt;
 
     use super::*;
 
@@ -222,6 +222,8 @@ mod sys {
 
     #[cfg(not(target_os = "macos"))]
     fn stdin_of(pid: i32, own: &Metadata) -> Stdin {
+        use std::os::unix::fs::MetadataExt;
+
         match std::fs::metadata(format!("/proc/{pid}/fd/0")) {
             Ok(its) if (its.dev(), its.ino()) == (own.dev(), own.ino()) => Stdin::Same,
             Ok(_) => Stdin::Other,
