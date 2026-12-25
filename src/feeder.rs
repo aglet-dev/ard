@@ -16,6 +16,7 @@ use std::time::Duration;
 const PATIENCE: Duration = Duration::from_millis(250);
 
 /// Programs between this process and its parent to look at.
+#[cfg(unix)]
 const MAX_WRAPPERS: usize = 8;
 
 /// They make a pipe or open a file for one command because someone wrote so.
