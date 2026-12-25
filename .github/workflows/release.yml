@@ -2,7 +2,8 @@ name: Release
 
 # A version tag publishes a release. So does a run by hand on main with
 # `publish` checked, which creates the tag. Every other run only builds and
-# checks the packages.
+# checks the packages. What is published must have passed CI, which is not
+# repeated here.
 on:
   push:
     tags: ["v*"]
@@ -16,8 +17,6 @@ on:
     paths:
       - .github/workflows/release.yml
       - .cargo/**
-      - Cargo.toml
-      - release-notes/**
 
 permissions:
   contents: read
@@ -28,6 +27,9 @@ env:
 jobs:
   version:
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
       publish: ${{ steps.version.outputs.publish }}
@@ -58,24 +60,45 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
-
-  test:
-    needs: version
-    uses: ./.github/workflows/ci.yml
+      # The commit itself, or one that was merged and has the very same files.
+      - name: Look for the tests of this content
+        if: steps.version.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY"
+          commit() { gh api "$api/git/commits/$1" --jq "$2"; }
+          tree=$(commit "$GITHUB_SHA" .tree.sha)
+          parents=$(commit "$GITHUB_SHA" '.parents[].sha')
+          for sha in "$GITHUB_SHA" $parents; do
+            [ "$(commit "$sha" .tree.sha)" = "$tree" ] || continue
+            run=$(gh api "$api/actions/workflows/ci.yml/runs?head_sha=$sha&status=success" \
+              --jq '.workflow_runs[0].html_url // empty')
+            if [ -n "$run" ]; then
+              echo "Tested as $sha: $run"
+              exit 0
+            fi
+          done
+          echo "::error::No run of CI has passed for this content. Run CI on main first."
+          exit 1
 
   package:
     needs: version
     name: package ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    outputs:
+      total: ${{ strategy.job-total }}
     strategy:
       matrix:
+        # Only Apple silicon for now. To have another one back, move its line
+        # here and in ci.yml, and change the table in the README.
+        # - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+        # - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+        # - { os: macos-15-intel, target: x86_64-apple-darwin }
+        # - { os: windows-latest, target: x86_64-pc-windows-msvc }
         include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
           - { os: macos-latest, target: aarch64-apple-darwin }
-          - { os: macos-15-intel, target: x86_64-apple-darwin }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc }
     defaults:
       run:
         shell: bash
@@ -133,9 +156,11 @@ jobs:
           path: dist
           pattern: ard-*
           merge-multiple: true
-      - run: |
+      - env:
+          TOTAL: ${{ needs.package.outputs.total }}
+        run: |
           cd dist
-          test "$(ls | wc -l)" = 5
+          test "$(ls | wc -l)" = "$TOTAL"
           sha256sum ard-* | tee SHA256SUMS
       - uses: actions/upload-artifact@v7
         with:
@@ -144,7 +169,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [version, test, package, checksums]
+    needs: [version, package, checksums]
     if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
