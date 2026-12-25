@@ -24,38 +24,6 @@ fn help_and_version_succeed_on_stdout() {
 }
 
 #[test]
-fn help_tells_an_agent_which_command_to_use() {
-    let output = ard(&["--help"]).output().unwrap();
-    let help = text(&output.stdout);
-    let (_, guide) = help.split_once("Which command to use:").unwrap();
-    for part in [
-        "ard search PATTERN",
-        "ard outline [DIR]",
-        "ard outline FILE",
-        "ard symbol NAME...",
-        "ard read FILE -s 40 -e 80",
-        "ard search PATTERN -W",
-        "a.rs:10-40,80-95",
-        "add -N to 'read' or 'symbol'",
-        "marked 'block'",
-        "'next:'",
-        "COMMAND 2>&1 | ard",
-        "ard read FILE --log",
-        "set -o pipefail",
-        "Exit codes: 0",
-    ] {
-        assert!(guide.contains(part), "{part}");
-    }
-    for line in guide.lines() {
-        assert!(line.len() <= 82, "too wide: {line}");
-    }
-
-    // The guide belongs to the program as a whole.
-    let output = ard(&["read", "--help"]).output().unwrap();
-    assert!(!text(&output.stdout).contains("Which command to use"));
-}
-
-#[test]
 fn usage_errors_go_to_stderr_without_json() {
     let cases: [&[&str]; 6] = [
         &[],

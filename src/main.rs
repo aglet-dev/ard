@@ -1,5 +1,6 @@
 mod habits;
 mod shim_calls;
+mod skills;
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, IsTerminal, Write};
@@ -22,10 +23,12 @@ use ard::search::{self, Globs, Listing, Query};
 use ard::shim::{self, install};
 use ard::similar;
 use ard::symbol::{self, NotFound};
+use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 
-const COMMANDS: [&str; 11] = [
-    "read", "outline", "symbol", "search", "diff", "log", "blame", "shims", "exec", "env", "help",
+const COMMANDS: [&str; 12] = [
+    "read", "outline", "symbol", "search", "diff", "log", "blame", "shims", "exec", "env",
+    "skills", "help",
 ];
 
 /// Leads the calls that the files in a shim directory make. Not documented,
@@ -53,51 +56,9 @@ const PLANNED: [&str; 2] = ["batch", "mcp"];
 
 /// Read code within a fixed character budget.
 #[derive(Parser)]
-#[command(
-    version,
-    arg_required_else_help = true,
-    after_help = "\
-        Which command to use:\n  \
-          ard search PATTERN [PATH]  find where something is; 'foo|bar' finds either word\n  \
-          ard search PATTERN -W      find it and print the functions it is in, whole\n  \
-          ard search PATTERN -l      list the files it is in; -c counts, -g '*.rs' narrows\n  \
-          ard outline [DIR]          see which files there are and what each defines\n  \
-          ard outline FILE           see what a file of code, Markdown or data holds\n  \
-          ard symbol NAME...         get functions or types whole, wherever they are\n  \
-          ard read FILE -s 40 -e 80  read other lines, or files that are not source code\n  \
-          ard read a.rs:10-40,80-95 b.rs c.rs:200-   read several places at once\n  \
-          ard read a.pdf:3-5         read pages of a PDF; Jupyter notebooks work, too\n  \
-          ard diff                   see what changed in a git or jj repository\n  \
-          ard log [FILE [NAME]]      list the commits that changed a file or function\n  \
-          ard blame FILE[:LINES]     see which commit each line is from\n  \
-          COMMAND 2>&1 | ard         see the start, the end and the errors of long output\n  \
-          ard read FILE --log        the same for a saved log\n\n\
-        'read', 'outline', 'symbol' and 'blame' also take a file as it was in a commit,\n\
-        written as in git: ard read HEAD~3:src/a.rs, ard symbol v1.0:src/a.rs NAME.\n\n\
-        Start with 'ard outline' in a directory that you do not know, instead of ls, find\n\
-        or wc. If you know a name, 'ard symbol' finds its definition without a search.\n\n\
-        One command for several places is shorter than several commands. Use -W for a name\n\
-        with few matches; if there may be many, search without it first.\n\n\
-        Each line of code is printed as its number, a tab and the code. A mark after the\n\
-        number tells a match (:), an added (+) or a removed line (-). To read code without\n\
-        editing or citing it, add -N to 'read' or 'symbol': that leaves the numbers out.\n\n\
-        In a long source file, take the outline first, then only the symbols you need,\n\
-        instead of reading all of it. Functions of 100 lines or more are listed with their\n\
-        larger parts, marked 'block', so that you can read one of these.\n\n\
-        Output that was cut short ends with 'next:' and the command that prints more. If\n\
-        you need more, run that command as it stands instead of raising the limits. With\n\
-        --json, 'next' is an argument array.\n\n\
-        After 'COMMAND | ard', the exit code is that of ard, not of COMMAND, unless bash\n\
-        or zsh ran 'set -o pipefail' before. What ard left out of a pipe is gone. If\n\
-        COMMAND is slow, save its output instead, which keeps both:\n  \
-          COMMAND > out.log 2>&1; echo \"exit code $?\"; ard read out.log --log\n\n\
-        Exit codes: 0 success, even if cut short; 1 nothing found; 2 error; 3 several\n\
-        symbols have the name: take a longer name from the list, or add '--line N'.\n\n\
-        'ard <FILE>' is short for 'ard read <FILE>'. A command name wins over a file of\n\
-        that name; read such a file with 'ard ./<FILE>'."
-)]
+#[command(version, arg_required_else_help = true, disable_help_subcommand = true)]
 struct Cli {
-    /// Print the result as one JSON object
+    /// Print the result as one JSON object, with the next command as an argument array
     #[arg(long, global = true)]
     json: bool,
 
@@ -116,63 +77,10 @@ struct Cli {
 #[derive(clap::Subcommand)]
 enum Command {
     /// Print lines of text files, numbered
-    #[command(after_help = "\
-        Several places can be read at once, and share one budget:\n  \
-          ard read a.rs:10-40,80-95     two ranges of a file\n  \
-          ard read a.rs:10-40 b.rs c.rs:200-  a range, a whole file, and from line 200 on\n  \
-          ard read a.rs b.rs -n 30      the first 30 lines of each\n\n\
-        With -N, the code is printed as it is in the file. The first line still tells where\n\
-        it starts and ends, and a line such as '-- lines 80-95' starts the next range.\n\n\
-        -20 is short for -n 20, as in head, and -n +20 starts at line 20, as in tail.\n\n\
-        Output that does not fit the budget ends with the command that continues it.\n\
-        Files that are not UTF-8 or UTF-16 with a byte order mark are decoded with a\n\
-        guessed encoding, which the first line names. Invalid bytes in UTF-8 text are\n\
-        replaced by U+FFFD and counted in the first line. Binary files are refused.\n\n\
-        A Jupyter notebook is shown as its cells with their text output, without images.\n\
-        Its line numbers are those of the file, where each line is a JSON string, unless\n\
-        the first line says otherwise. --raw shows the file as it is.\n\n\
-        Of a PDF, the text is shown page by page, without line numbers. Pages take the\n\
-        place of lines: 'ard read a.pdf:3-5' reads pages 3 to 5. Pages that are only\n\
-        images, such as scans, have no text to show, which is said in their place.\n\n\
-        HEAD~3:src/a.rs is the file as it was in that commit, and :src/a.rs as it is\n\
-        staged. In jj, use -r, which holds for all files that are given.\n\n\
-        With --log, and for 'COMMAND 2>&1 | ard' or 'ard -', a text that does not fit the\n\
-        budget is shown by its start, its end and the lines that look like errors, with\n\
-        what belongs to them. Lines such as '[ard: lines 19-400 left out: 2 errors]' stand\n\
-        for the rest. Errors are told by the forms that common tools use, so one can be\n\
-        missed: that none was recognised does not prove success. Warnings are not looked\n\
-        for. Colours, overwritten progress messages and repeated lines are left out.")]
     Read(ReadArgs),
 
     /// List the symbols of source files, the parts of Markdown, JSON, YAML and TOML, or the
     /// files of directories
-    #[command(after_help = "\
-        A directory gives one line per file: its name, how many lines it has, and what it\n\
-        defines, as in 'reader.rs 120 | Reader{open, close}, parse, +3'. Members of a type\n\
-        are in braces, and '+3' means that there are 3 more names. Constants are only\n\
-        named if there is nothing else. The files of a directory follow a line with its\n\
-        path; those that ard cannot parse share the line 'others:'.\n\n\
-        A large directory is shortened to fit: 'src/net/ 40 files (38 rs)' stands for a\n\
-        directory that is not listed. Outline that one to look into it. With a larger\n\
-        --max-chars more is listed; a smaller one is enough to see which files there are.\n\
-        Files that .gitignore or .ignore exclude and hidden files are left out.\n\n\
-        A file gives one line per symbol: first and last line, kind, qualified name and\n\
-        signature. Fields and local variables are not listed. Languages: Rust, Python,\n\
-        TypeScript, TSX, JavaScript, JSX, Go, C, C++, Java, C#, Ruby, Kotlin, Swift\n\
-        and Shell, told by the file extension, or else by the '#!' in the first line.\n\n\
-        Of a Markdown file, each line gives the first and last line of a section and its\n\
-        heading. A section includes those below it.\n\n\
-        Of a JSON, YAML or TOML file, each line gives a key and the names of those below it,\n\
-        as in '4-7 scripts | 2 keys: build, test'. Values are left out. The items of a list\n\
-        are numbered from 0 and shown with their name, title or id. Large files are\n\
-        summed up; 'ard symbol FILE KEY' finds what is not listed as well.\n\n\
-        Under a function of 100 lines or more, lines marked 'block' show its larger\n\
-        parts, such as calls with a closure, conditions and loops. Read just the one you\n\
-        need with 'ard read FILE -s START -e END', or by its name with 'ard symbol'.\n\n\
-        'next:' lists the remaining symbols. If only a signature was cut, the outline is\n\
-        complete: 'full signature:' is there in case you need the rest of it.\n\n\
-        'partial: could not parse line 7' means that this line was not understood, and\n\
-        symbols can be missing or incomplete around it.")]
     Outline {
         /// Source files or directories [default: the current directory]
         #[arg(value_name = "PATH")]
@@ -190,29 +98,7 @@ enum Command {
     },
 
     /// Print functions, types and other symbols by name
-    #[command(
-        override_usage = "ard symbol [OPTIONS] [PATH] <NAME>...",
-        after_help = "\
-        Where to look:\n  \
-          ard symbol open                in all source files below this directory\n  \
-          ard symbol src/net open close  in one directory, for two names\n  \
-          ard symbol a.rs open           in one file\n\n\
-        The first of several arguments is the path if there is such a file or directory,\n\
-        or else the last one, unless a symbol has that name. If the path is a name all\n\
-        the same, put '.' before the names.\n\n\
-        NAME is a name such as 'open', or a qualified one such as 'Reader::open' or\n\
-        'Reader.open'. '::open' is only the outermost one. If several symbols have the\n\
-        name, they are listed and the exit code is 3. If none has it, the parts of long\n\
-        functions that 'ard outline' marks 'block' are searched, such as 'LazyColumn'.\n\n\
-        In a Markdown file, NAME is a heading, or how it starts: '2.3' for '2.3 Names'.\n\
-        'Setup::Linux' is the one below 'Setup'. In a directory, it has to be the whole\n\
-        heading, and symbols in code come first.\n\n\
-        In a JSON, YAML or TOML file, NAME is a key or a path such as 'jobs.test.steps[2]',\n\
-        or its end. An item also goes by its name, title or id, as in\n\
-        'ard symbol Cargo.lock serde.version'. Directories are not searched for keys.\n\n\
-        'see also:' tells which other files declare the symbol or add to it, such as a\n\
-        header in C or an extension in Swift."
-    )]
+    #[command(override_usage = "ard symbol [OPTIONS] [PATH] <NAME>...")]
     Symbol {
         /// Names of symbols; before or after them, the file or directory to look in
         #[arg(required = true, value_name = "NAME")]
@@ -241,97 +127,20 @@ enum Command {
     #[command(
         args_override_self = true,
         override_usage = "ard search [OPTIONS] <PATTERN> [PATH]...\n       \
-                          ard search [OPTIONS] -e <PATTERN>... [PATH]...",
-        after_help = "\
-        PATTERN has the syntax of the Rust regex crate and is matched against one line at\n\
-        a time. It differs from that of grep:\n  \
-          foo|bar     finds foo or bar; in grep that is foo\\|bar\n  \
-          foo\\(       finds foo( ; in grep that is foo(\n  \
-          \\d \\w \\b    also work, for all of Unicode\n  \
-          (?=x) \\1    look-around and backreferences do not exist\n\
-        Use -F to search for plain text, and '--' before a pattern that starts with '-'.\n\n\
-        Commands written for grep or ripgrep mostly work as they are, such as\n\
-        ard search -rnE 'foo|bar' src --include='*.py' -A 3\n\
-        Options for what is the case anyway, such as -r, -n, -H, -h, -E, -P, -s and\n\
-        --color, change nothing. For what ard does not have, such as --column or -U, there\n\
-        is an error with the command that works. Some differ:\n  \
-          -m MAX    counts over all files, not in each\n  \
-          -L        lists files without a match; to follow links as in 'rg -L', use --follow\n  \
-          -c        counts matching lines, also with -o\n  \
-          -t, -g    a file has to pass both; neither holds for a file given as PATH\n  \
-          -R        follows symbolic links, but -r does not, as in grep\n\n\
-        Results are in path order and always the same. Files that .gitignore or .ignore\n\
-        exclude, hidden files, binary files and symbolic links are left out. Output that\n\
-        does not fit the limits ends with the command that continues it. The first line\n\
-        gives the total, as in 'matches 1-20 of 137 in 5 of 23 files': if far more is left\n\
-        than you want to read, search for something narrower or in a subdirectory.\n\n\
-        -l and -c print one file per line instead: 'src/a.rs', or 'src/a.rs:12' for 12\n\
-        matching lines. Files without a match are left out. All others are listed, up to\n\
-        the character budget; here, -m and --skip count files. -L wins over -c, and -c\n\
-        over -l.\n\n\
-        -g limits which files in a directory are searched. Quote it, and repeat it for\n\
-        several globs; the last one that matches a file decides:\n  \
-          -g '*.{ts,tsx}'         by name, on every level\n  \
-          -g 'src/**/*.rs'        by path, from the current directory or from PATH\n  \
-          -g src -g '!src/gen'    a directory, without a part of it\n\
-        It only narrows: for ignored or hidden files, add --no-ignore or --hidden.\n\n\
-        A ':' after the line number marks a match, where lines of context are shown, too.\n\
-        -o shows no context.\n\n\
-        -W shows the function or type around each match, each one once. Of one with more\n\
-        than 100 lines, it shows the innermost block that is shorter, or else 3 lines on\n\
-        each side of the match, below a line such as '@@ function run, lines 40-310'.\n\
-        Outside of functions and in other files, Markdown included, it shows these 3 lines\n\
-        as well."
+                          ard search [OPTIONS] -e <PATTERN>... [PATH]..."
     )]
     Search(SearchArgs),
 
     /// Show what changed in a git or jj repository
-    #[command(after_help = "\
-        Without revisions, that is every change since the last commit: staged, not staged,\n\
-        and new files that are not tracked yet. A change that fits the budget is printed\n\
-        whole. Of a larger one, each file gets one line with the functions and types that\n\
-        changed: '+' marks new ones, '-' those that are gone. Then ask for what you need:\n  \
-          ard diff src/a.rs         the change of one file; a directory works, too\n  \
-          ard diff src/a.rs open    the change inside one function or type\n  \
-          ard diff src/a.rs --stat  every function that changed in the file\n\n\
-        In git, revisions come first, as in 'git diff': A, A B, A..B or A...B. They can be\n\
-        kept apart from the file with '--'. In jj, use -r, --from and --to, as in 'jj diff'.\n\
-        In a repository of both, either form works.\n\n\
-        '+' and '-' follow the number of an added or removed line. Removed lines have their number in the old file, all others in the new one.\n\
-        Nothing is changed in the repository. The output is no patch: to apply or save a\n\
-        change, use 'git diff' itself.")]
     Diff(DiffArgs),
 
     /// List the commits of a repository, a file or a function
-    #[command(after_help = "\
-        Newest first, each with its short name, date and subject:\n  \
-          ard log                   the last 20 commits\n  \
-          ard log src/a.rs          those that changed a file, also under older names\n  \
-          ard log src/a.rs open     those that changed the lines of one function or type\n  \
-          ard log v1.0..v1.1 src    those of a range that changed something in a directory\n\n\
-        The names can be used in other commands: 'ard diff 1a2b3c4^ 1a2b3c4' shows what a\n\
-        commit changed, 'ard read 1a2b3c4:src/a.rs' the file as it was then. Above\n\
-        'renamed from', use the new name of the file, and the old one below.\n\n\
-        In jj, use -r for revisions, as in 'jj log'. In a repository of both, git answers\n\
-        unless -r is given. The addresses of authors are never printed.")]
     Log(LogArgs),
 
     /// Show which commit last changed each line of a file
-    #[command(after_help = "\
-        Lines in a row that are from the same commit take one line, without the code:\n  \
-          ard blame src/a.rs:10-40        some lines of a file\n  \
-          ard blame src/a.rs open         one function or type\n  \
-          ard blame 1a2b3c4^:src/a.rs     before commit 1a2b3c4\n\n\
-        A commit is told once, and only its name is repeated after that. For everything\n\
-        that happened to a function, use 'ard log FILE NAME'.")]
     Blame(BlameArgs),
 
     /// Create stand-ins for sed, cat, head, tail and grep
-    #[command(after_help = "\
-        A stand-in prints like 'ard read' where its output goes straight to the caller\n\
-        of 'ard exec', and runs the system command everywhere else. Nothing outside DIR\n\
-        is changed, and no file that ard did not create is replaced. Run it again after\n\
-        an update.")]
     Shims {
         /// Directory for the stand-ins, such as ~/.ard/shims
         dir: PathBuf,
@@ -342,9 +151,6 @@ enum Command {
     },
 
     /// Run a command with the stand-ins active
-    #[command(after_help = "\
-        For programs that run every command of an agent through one command line:\n\
-        ard exec -- bash -c \"$COMMAND\"")]
     Exec {
         /// Directory made by 'ard shims' [env: ARD_SHIM_DIR] [default: ~/.ard/shims]
         #[arg(long, value_name = "DIR")]
@@ -356,13 +162,18 @@ enum Command {
     },
 
     /// Print shell commands that activate the stand-ins for bash -c
-    #[command(after_help = "\
-        For agents that run every command with 'bash -c'. Before starting one:\n\
-        eval \"$(ard env ~/.ard/shims)\"")]
     Env {
         /// Directory made by 'ard shims'
         dir: PathBuf,
     },
+
+    /// Print the skill of a command, which tells an agent how to use it
+    #[command(alias = "help")]
+    Skills {
+        /// Name of a command [default: the skill of ard as a whole]
+        command: Option<String>,
+    },
+
     #[command(external_subcommand)]
     Planned(Vec<OsString>),
 }
@@ -1301,6 +1112,14 @@ fn answer(cli: &Cli) -> Result<Vec<u8>, Error> {
                 activation.to_shell()
             })
         }
+        Command::Skills { command } => {
+            let skill = skills::find(command.as_deref())?;
+            Ok(if cli.json {
+                json_line(&Envelope::success("skills", skill))
+            } else {
+                skill.text.into()
+            })
+        }
         Command::Exec { shims, command } => {
             let (error, code) = install::exec(shims.as_deref(), &limits, command);
             report_failure(Failure::new(Some("exec"), error), cli.json);
@@ -1399,6 +1218,16 @@ fn wants_json(args: &[OsString]) -> bool {
 
 /// Handles clap's early exits: `--help`, `--version` and usage errors.
 fn report_parse_error(error: &clap::Error, command: Option<&'static str>, json: bool) -> ExitCode {
+    match error.kind() {
+        ErrorKind::DisplayHelp => {
+            return emit(io::stdout(), skills::of(command).text, ExitCode::Success);
+        }
+        // `ard` alone.
+        ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand if !json => {
+            return emit(io::stderr(), skills::of(command).text, ExitCode::Error);
+        }
+        _ => {}
+    }
     let mut text = error.render().to_string();
     if command == Some("read") && text.contains("cannot be used multiple times") {
         let hint =
