@@ -61,7 +61,6 @@ const SEARCH: Table = &[
     // The way it is.
     (&["-n", "--line-number"], Drop),
     (&["-H", "--with-filename", "-h", "--no-filename"], Drop),
-    (&["-r", "--recursive"], Drop),
     (&["-E", "--extended-regexp", "-P", "--perl-regexp"], Drop),
     (&["--pcre2", "--auto-hybrid-regex", "--no-pcre2"], Drop),
     (&["-I", "--no-binary", "--crlf", "--no-follow"], Drop),
@@ -416,7 +415,7 @@ impl Own {
         let globals = cli.get_arguments().filter(|arg| arg.is_global_set());
         let command = cli.find_subcommand(command);
         let args = command.into_iter().flat_map(Command::get_arguments);
-        for arg in args.chain(globals) {
+        for arg in args.chain(globals).filter(|arg| !arg.is_hide_set()) {
             let has_value = arg.get_action().takes_values();
             let shorts = arg.get_short_and_visible_aliases().unwrap_or_default();
             own.short.extend(shorts.into_iter().map(|c| (c, has_value)));
@@ -474,6 +473,8 @@ struct Translation {
     unrestricted: usize,
     lists_files: bool,
     is_basic: bool,
+    /// Directories are searched anyway, but this rules out standard input.
+    is_recursive: bool,
 }
 
 type Rest<'a, 'b> = &'a mut std::slice::Iter<'b, OsString>;
@@ -613,6 +614,7 @@ impl Translation {
                     "patterns are not read from a file; give each with -e, or use grep",
                 );
             }
+            ("search", "-r" | "--recursive") => self.is_recursive = true,
             ("search", "--files") => self.lists_files = true,
             ("search", "--color" | "--colour") => {
                 // `--color=never` in both, but `--color never` in ripgrep only.
@@ -818,6 +820,9 @@ impl Translation {
             return Err(refusal(note, start, &args));
         }
         if self.refused.is_empty() {
+            if self.is_recursive {
+                args.insert(0, "-r".into());
+            }
             return Ok(args);
         }
         let command = &self.command;

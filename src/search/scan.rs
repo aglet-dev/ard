@@ -153,12 +153,19 @@ impl Needle {
     /// Searches one file. `buffer` is reused between files.
     pub fn scan(&self, path: &Path, buffer: &mut Vec<u8>) -> io::Result<Scanned> {
         let mut scanned = self.scan_file(path, buffer)?;
-        if self.lacking
-            && let Scanned::Text { matches, .. } = &mut scanned
-        {
-            *matches = usize::from(*matches == 0);
+        if let Scanned::Text { matches, .. } = &mut scanned {
+            *matches = self.count(*matches);
         }
         Ok(scanned)
+    }
+
+    /// What a file with so many matching lines counts for.
+    pub(super) fn count(&self, matches: usize) -> usize {
+        if self.lacking {
+            usize::from(matches == 0)
+        } else {
+            matches
+        }
     }
 
     fn scan_file(&self, path: &Path, buffer: &mut Vec<u8>) -> io::Result<Scanned> {
@@ -223,7 +230,7 @@ fn first_block(text: &str) -> usize {
 }
 
 /// Takes in a text in blocks that end at line breaks.
-struct Scanner<'a> {
+pub(super) struct Scanner<'a> {
     needle: &'a Needle,
     /// Number of the first line that was not looked at yet.
     n: usize,
@@ -236,7 +243,7 @@ struct Scanner<'a> {
 }
 
 impl<'a> Scanner<'a> {
-    fn new(needle: &'a Needle) -> Self {
+    pub(super) fn new(needle: &'a Needle) -> Self {
         Self {
             needle,
             n: 1,
@@ -260,7 +267,16 @@ impl<'a> Scanner<'a> {
         self.matches >= self.needle.max_kept
     }
 
-    fn block(&mut self, text: &str) {
+    pub(super) fn matches(&self) -> usize {
+        self.matches
+    }
+
+    /// The lines that were kept, and the number of those that match.
+    pub(super) fn take(self) -> (Vec<Line>, usize) {
+        (self.lines, self.matches)
+    }
+
+    pub(super) fn block(&mut self, text: &str) {
         if text.contains('\r') {
             // Only the \r that belongs to a line break is dropped.
             self.search(&text.replace("\r\n", "\n"));

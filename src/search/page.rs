@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::enclosing::{self, Owner, Part, Source};
+use super::piped::{LABEL, is_stdin};
 use super::tally::{Found, Tally};
-use super::{Query, scan};
+use super::{Query, after_saving, saved, scan};
 use crate::budget::{Budget, elide_middle};
 use crate::config::{Config, Overrides};
 use crate::encoding::TextEncoding;
@@ -43,6 +44,13 @@ pub struct SearchData {
     pub total_files: usize,
     /// Files and directories that could not be read.
     pub unreadable: usize,
+    /// Why `path` is `.` and not `-` although something feeds standard input:
+    /// `not_read` or `empty`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stdin: Option<&'static str>,
+    /// A signal ended standard input early.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
     pub files: Vec<FileMatches>,
 }
 
@@ -116,6 +124,8 @@ impl Page {
                     total_matches: 0,
                     total_files: 0,
                     unreadable: 0,
+                    stdin: query.stdin_state(),
+                    interrupted: query.is_interrupted(),
                     files: Vec::new(),
                 },
                 labels: Vec::new(),
@@ -165,7 +175,8 @@ impl Page {
         let is_hit = |line: &&scan::Line| line.hit.is_some();
         let hits: Vec<usize> = lines.iter().filter(is_hit).map(|line| line.n).collect();
         let context = (self.query.before, self.query.after);
-        let source = Source::new(path, &hits, context).unwrap_or_else(|| {
+        let source = (!is_stdin(path)).then(|| Source::new(path, &hits, context));
+        let source = source.flatten().unwrap_or_else(|| {
             let last = lines.last().map_or(0, |line| line.n);
             let windows = hits.iter().map(|n| Part::window(*n, context, last));
             Source {
@@ -229,7 +240,7 @@ impl Page {
             let shown = &self.result.data.files[file].lines;
             let mut prefix = self.number(line.n, true).len();
             if shown.is_empty() && fitted.is_empty() {
-                prefix += self.result.labels[file].chars().count() + 1;
+                prefix += self.label_chars(file);
             }
             let total = piece.text.chars().count() + piece.dropped;
             let Some(shown) = budget.admit_chars(prefix, total) else {
@@ -271,7 +282,13 @@ impl Page {
 
     fn add_file(&mut self, path: &Path, encoding: &TextEncoding) -> usize {
         let path = with_slashes(path);
-        self.result.labels.push(label(&path));
+        // The first line of the output names standard input if it is alone.
+        let label = if self.query.reads_only_stdin() {
+            String::new()
+        } else {
+            label(&path)
+        };
+        self.result.labels.push(label);
         self.result.data.files.push(FileMatches {
             path: path.to_string_lossy().into_owned(),
             encoding: encoding.name(),
@@ -280,6 +297,14 @@ impl Page {
             parts: Vec::new(),
         });
         self.result.data.files.len() - 1
+    }
+
+    /// What the line above the matches of a file takes.
+    fn label_chars(&self, file: usize) -> usize {
+        match self.result.labels[file].chars().count() {
+            0 => 0,
+            count => count + 1,
+        }
     }
 
     /// Adds the match at index `hit` with the context around it. Returns
@@ -375,7 +400,7 @@ impl Page {
         for line in lines {
             let mut prefix = self.number(line.n, line.hit.is_some()).len();
             if before.is_none() {
-                prefix += self.result.labels[file].chars().count() + 1;
+                prefix += self.label_chars(file);
             }
             let part = part.as_ref().filter(|part| part.start == line.n);
             let heading = part.and_then(|part| heading(part, shown.parts.last()));
@@ -559,6 +584,7 @@ pub(super) fn with_slashes(path: &Path) -> PathBuf {
 /// Then it is written the way a shell takes it.
 pub(super) fn label(path: &Path) -> String {
     match path.to_str() {
+        _ if is_stdin(path) => LABEL.to_owned(),
         Some(text) if !text.contains(char::is_control) => text.to_owned(),
         _ => shell_word(path.as_os_str()),
     }
@@ -570,7 +596,7 @@ impl SearchResult {
         let skip = self.query.skip + self.data.matches;
         let next = Query {
             skip,
-            ..self.query.clone()
+            ..self.query.with_saved_stdin()
         };
         next.args(limits)
     }
@@ -580,7 +606,9 @@ impl SearchResult {
         let mut out = self.header();
         out.push('\n');
         for (file, label) in self.data.files.iter().zip(&self.labels) {
-            let _ = writeln!(out, "{label}");
+            if !label.is_empty() {
+                let _ = writeln!(out, "{label}");
+            }
             let mut before = None;
             let mut parts = file.parts.iter().peekable();
             let mut last_part = None;
@@ -606,13 +634,16 @@ impl SearchResult {
 
     pub fn to_envelope(self, limits: &Overrides) -> Envelope<SearchData> {
         let hidden = self.lost_context.iter().chain(&self.cut).next();
-        let next = if self.data.more {
-            Some(self.next_search(limits))
+        // What is left of standard input is gone.
+        let (next, is_gone) = if self.data.more {
+            (Some(self.next_search(limits)), self.query.reads_stdin())
         } else {
-            hidden.map(|(path, resume)| resume.args(path, limits))
+            let next = hidden.map(|(path, resume)| resume.args(path, limits));
+            (next, hidden.is_some_and(|(path, _)| is_stdin(path)))
         };
         let envelope = Envelope::success("search", self.data);
         match next {
+            Some(_) if is_gone => envelope.truncated(None),
             Some(args) => envelope.truncated(json_args(&args)),
             None => envelope,
         }
@@ -624,9 +655,14 @@ impl SearchResult {
         let data = &self.data;
         // More may be in what could not be read.
         let at_least = if data.unreadable > 0 { "at least " } else { "" };
-        let files = plural(data.total_files, "file");
+        let is_piped = self.query.reads_only_stdin();
+        let files = if is_piped {
+            "stdin".to_owned()
+        } else {
+            plural(data.total_files, "file")
+        };
         let is_cut = data.more || self.lost_context.is_some() || !self.cut.is_empty();
-        let state = truncation_note(is_cut);
+        let state = truncation_note(is_cut).to_owned() + self.query.stdin_note();
         if data.matches == data.total_matches {
             let ending = if data.matches == 1 { "" } else { "es" };
             return format!("{at_least}{} match{ending} in {files}{state}", data.matches);
@@ -634,7 +670,7 @@ impl SearchResult {
         let last = data.first_match + data.matches - 1;
         let ending = if data.matches == 1 { "" } else { "es" };
         let files = match data.files.len() {
-            shown if shown == data.total_files => files,
+            shown if is_piped || shown == data.total_files => files,
             shown => format!("{shown} of {files}"),
         };
         format!(
@@ -645,23 +681,33 @@ impl SearchResult {
     }
 
     fn push_hints(&self, out: &mut String, limits: &Overrides) {
-        let mut hint = |label: &str, args: &[std::ffi::OsString]| {
-            if let Some(command) = command_line(args) {
+        let mut is_saved = false;
+        // One command is enough once the input has to be saved.
+        let mut hint = |label: &str, args: &[std::ffi::OsString], needs_stdin: bool| {
+            let Some(command) = command_line(args).filter(|_| !(needs_stdin && is_saved)) else {
+                return;
+            };
+            if needs_stdin {
+                is_saved = true;
+                let _ = writeln!(out, "{}", after_saving(&command));
+            } else {
                 let _ = writeln!(out, "{label}: {command}");
             }
         };
         if self.data.more {
-            hint("next", &self.next_search(limits));
+            hint("next", &self.next_search(limits), self.query.reads_stdin());
         }
         if let Some((path, resume)) = &self.lost_context {
-            hint("all context of the first match", &resume.args(path, limits));
+            let args = resume.args(saved(path), limits);
+            hint("all context of the first match", &args, is_stdin(path));
         }
         if let Some((path, resume)) = self.cut.first() {
             let label = match resume {
                 Resume::Column { line, .. } => format!("rest of line {line}"),
                 _ => "next".to_owned(),
             };
-            hint(&label, &resume.args(path, limits));
+            let args = resume.args(saved(path), limits);
+            hint(&label, &args, is_stdin(path));
         }
         if self.cut.len() > 1 {
             let others = plural(self.cut.len() - 1, "more line");
@@ -669,6 +715,9 @@ impl SearchResult {
         }
         if let Some(note) = &self.unreadable_note {
             let _ = writeln!(out, "{note}");
+        }
+        if let Some(hint) = self.query.unread_hint() {
+            let _ = writeln!(out, "{hint}");
         }
     }
 }

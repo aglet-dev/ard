@@ -643,11 +643,56 @@ src/symbol.rs
 | `--follow` | Follow symbolic links in directories |
 | `--max-depth N` | Go down at most `N` levels of directories |
 
+### Output of a command
+
+`COMMAND | ard search PATTERN` searches what the command prints:
+
+```console
+$ make -k 2>&1 | ard search 'error:' -A 1
+2 matches in stdin
+13:	f10.c:4:21: error: 'undeclared_thing' undeclared (first use in this function)
+14	    4 | int g(void){ return undeclared_thing; }
+--
+32:	f20.c:4:21: error: 'undeclared_thing' undeclared (first use in this function)
+33	    4 | int g(void){ return undeclared_thing; }
+```
+
+The first line always tells what was searched: `in stdin`, or `in 2 files`. A pipe alone
+does not say that someone meant it. Programs that run commands, agents among them, often
+leave one open that nobody writes to, and in a `while read` loop it holds the rest of the
+list. So without a `PATH`, `ard` looks at who made the pipe:
+
+| Standard input | Searched |
+| :-- | :-- |
+| A terminal, `/dev/null`, or none | The current directory |
+| A pipe or file that a shell connected to `ard`, as in `make \| ard search x` | Standard input, to its end, however long the command takes |
+| A pipe or socket that another program connected to `ard` | Standard input if something comes within a quarter of a second, or else the current directory |
+| One that the parent process has as its own, as in a loop or a script that is piped into `bash` | The current directory; nothing is taken from it |
+
+- If the current directory was searched although there was a pipe, the first line ends with
+  `| stdin not read` or `| stdin was empty`. If something is waiting in the pipe, the last line
+  gives the command that searches it. In JSON, this is `stdin` in `data`.
+- `-` as `PATH` is always standard input, also together with other paths, and `.` is always
+  the directory. A `PATH` wins over a pipe, as in grep.
+- So do options that only make sense for directories: `-r` and `-R` as in grep, `-g`, `-t`,
+  `-T`, `--include`, `--hidden`, `--no-ignore`, `--follow` and `--max-depth`.
+- A pipe can be read only once, so there is no `next:`. If something was left out, the last line
+  tells how to save the output and go on from there. In JSON, `next` is `null`.
+- Input is read to its end, also after `-m` matches, for the total. Only `-q` stops at the
+  first match, so that `tail -f app.log | ard search -q ready` ends. When `ard` is told to stop on
+  Linux and macOS, it prints what it has found so far.
+- The other options work as for a file. `-W` shows 3 lines on each side.
+- Windows does not tell who else has a pipe. There, a pipe made by `cmd`, PowerShell or Git Bash is
+  always searched, also inside of a loop.
+
+### Options and details
+
 - **Commands written for grep and ripgrep mostly work as they are**, such as
   `ard search -rnE 'foo|bar' src --include='*.py' --exclude-dir=node_modules -A3`.
   Options can be joined, as in `-rnA3`, and have their long names, too.
   - What is the case anyway changes nothing: `-r`, `-n`, `-H`, `-h`, `-I`, `-s`, `-E`,
-    `-P`, `--color`, `--heading`, `--sort path`, `-j` and the like.
+    `-P`, `--color`, `--heading`, `--sort path`, `-j` and the like. Only behind a pipe does
+    `-r` mean something, see above.
   - Others are taken as what `ard` has for them, which `next:` then shows:
     `--include` and `--exclude` as `-g`, `-u` as `--no-ignore`, `-R` as `--follow`, `-3`
     as `-C 3`, `-G` by translating the pattern, `--max-columns` as `--max-line-len`.

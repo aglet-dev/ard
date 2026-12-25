@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use super::page::{label, with_slashes};
 use super::tally::{Found, Tally};
-use super::{Query, scan};
+use super::{Query, after_saving, scan};
 use crate::config::{Config, Overrides};
 use crate::encoding::TextEncoding;
 use crate::model::Envelope;
@@ -48,6 +48,11 @@ pub struct FilesData {
     pub total_files: usize,
     /// Files and directories that could not be read.
     pub unreadable: usize,
+    /// As in `SearchData`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stdin: Option<&'static str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
     pub files: Vec<FileCount>,
 }
 
@@ -111,6 +116,8 @@ impl Files {
                 total_matches: if is_lacking { 0 } else { self.tally.matches },
                 total_files: self.tally.files,
                 unreadable: self.tally.unreadable,
+                stdin: self.query.stdin_state(),
+                interrupted: self.query.is_interrupted(),
                 files: self.files,
             },
             lines: self.lines,
@@ -167,7 +174,7 @@ impl FilesResult {
     fn next_search(&self, limits: &Overrides) -> Vec<OsString> {
         let next = Query {
             skip: self.query.skip + self.data.files.len(),
-            ..self.query.clone()
+            ..self.query.with_saved_stdin()
         };
         next.args(limits)
     }
@@ -183,10 +190,17 @@ impl FilesResult {
         if self.data.more
             && let Some(command) = command_line(&self.next_search(limits))
         {
-            let _ = writeln!(out, "next: {command}");
+            let _ = if self.query.reads_stdin() {
+                writeln!(out, "{}", after_saving(&command))
+            } else {
+                writeln!(out, "next: {command}")
+            };
         }
         if let Some(note) = &self.unreadable_note {
             let _ = writeln!(out, "{note}");
+        }
+        if let Some(hint) = self.query.unread_hint() {
+            let _ = writeln!(out, "{hint}");
         }
         out
     }
@@ -195,6 +209,7 @@ impl FilesResult {
         let next = self.data.more.then(|| self.next_search(limits));
         let envelope = Envelope::success("search", self.data);
         match next {
+            Some(_) if self.query.reads_stdin() => envelope.truncated(None),
             Some(args) => envelope.truncated(json_args(&args)),
             None => envelope,
         }
@@ -208,12 +223,17 @@ impl FilesResult {
         let matches = format!("{at_least}{} match{ending}", data.total_matches);
         let shown = data.files.len();
         let is_lacking = self.query.listing == Some(Listing::Lacking);
+        let note = self.query.stdin_note();
         if shown == data.total_files {
-            let files = plural(shown, "file");
-            return if is_lacking {
-                format!("{at_least}{files} without a match")
+            let files = if self.query.reads_only_stdin() {
+                "stdin".to_owned()
             } else {
-                format!("{matches} in {files}")
+                plural(shown, "file")
+            };
+            return if is_lacking {
+                format!("{at_least}{files} without a match{note}")
+            } else {
+                format!("{matches} in {files}{note}")
             };
         }
         let what = if is_lacking {
@@ -222,7 +242,7 @@ impl FilesResult {
             format!("with {matches}")
         };
         format!(
-            "file{} {} of {at_least}{} {what}{}",
+            "file{} {} of {at_least}{} {what}{}{note}",
             if shown == 1 { "" } else { "s" },
             line_range(data.first_file, data.first_file + shown - 1),
             data.total_files,

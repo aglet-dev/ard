@@ -1,6 +1,6 @@
 ---
 name: ard-search
-description: Finds the lines of files that match a regular expression with ard search, optionally with the whole function around each match, or only the names of the files. Use it instead of grep, rg or git grep to look for a text, a name or its uses in a repository, with a total and a limited output however many matches there are.
+description: Finds the lines of files that match a regular expression with ard search, optionally with the whole function around each match, or only the names of the files. Also searches output that is piped in. Use it instead of grep, rg or git grep to look for a text, a name or its uses in a repository, with a total and a limited output however many matches there are.
 ---
 
 # ard search
@@ -14,6 +14,7 @@ ard search open -c                     # how many matching lines each file has
 ard search open -l -g '*.{rs,toml}' -g '!src/net'   # names of some files only
 ard search -F 'close(' src             # plain text instead of a pattern
 ard search -rnE 'open|close' src --include='*.rs' -A3   # as written for grep
+cargo test 2>&1 | ard search FAILED    # lines that a command prints
 ```
 
 Where a name may be common, look at the files first with `-c` or `-l`, then narrow the
@@ -60,6 +61,19 @@ marks a match, where lines of context are shown, too. `-o` shows no context.
 `-l` and `-c` print one file per line instead: `src/a.rs`, or `src/a.rs:12` for 12 matching
 lines. Files without a match are left out. All others are listed, up to the character
 budget; here, `-m` and `--skip` count files. `-L` wins over `-c`, and `-c` over `-l`.
+
+## Output of a command
+
+`COMMAND | ard search PATTERN` searches what COMMAND prints, and `-` as PATH does so in any
+case. The first line tells what was searched: `3 matches in stdin`, or `in 2 files`.
+
+- A PATH wins over a pipe. So do `ard search -r`, `-g`, `-t` and all options about directories:
+  with them, the current directory is searched.
+- `| stdin not read` in the first line means that the current directory was searched although
+  there is a pipe. In a loop or a script it belongs to the shell. If you meant it, add `-`.
+- What was not shown is gone. The last line then tells how to save the output and go on.
+- The exit code is that of `ard`: 1 if nothing matches, whether COMMAND failed or not. For
+  the errors in a long output, `COMMAND 2>&1 | ard` needs no pattern.
 
 ## Some files only
 

@@ -33,6 +33,18 @@ enum Basis {
 }
 
 impl TextEncoding {
+    /// For input that is decoded as it comes. `guessed` is the name of the one
+    /// that lines have which are not UTF-8.
+    pub(crate) fn of_stream(marked: Option<&'static Encoding>, guessed: Option<&str>) -> Self {
+        let guessed = guessed.and_then(|name| Encoding::for_label(name.as_bytes()));
+        let (encoding, basis) = match (marked, guessed) {
+            (Some(marked), _) => (marked, Basis::ByteOrderMark),
+            (None, Some(guessed)) => (guessed, Basis::Content),
+            (None, None) => (UTF_8, Basis::Presumed),
+        };
+        Self { encoding, basis }
+    }
+
     /// Lower-case name, such as `utf-8`, `utf-8-bom`, `utf-16le` or `gbk`.
     pub fn name(&self) -> String {
         let name = self.encoding.name().to_ascii_lowercase();

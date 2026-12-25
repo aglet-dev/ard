@@ -1,4 +1,4 @@
-//! Searches a directory tree or one file for a pattern.
+//! Searches a directory tree, one file or standard input for a pattern.
 //!
 //! One thread lists the files in path order, several search them, and the
 //! results are taken in that same order. So the output does not depend on
@@ -14,6 +14,7 @@ mod files;
 mod globs;
 pub mod grep_syntax;
 mod page;
+mod piped;
 mod scan;
 mod tally;
 
@@ -24,7 +25,7 @@ use std::io;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
 use ignore::{Walk, WalkBuilder};
@@ -32,6 +33,8 @@ use regex::{Regex, RegexBuilder};
 
 use crate::budget::Budget;
 use crate::config::{Config, Overrides};
+use crate::digest;
+use crate::feeder::Unread;
 use crate::files::{Filter, MAX_THREADS, shown_path};
 use crate::model::{Error, ErrorCode};
 use crate::reader::{binary, cannot_read, on_one_line, plural};
@@ -43,6 +46,7 @@ pub use files::{FileCount, FilesData, FilesResult, Listing};
 pub use globs::Globs;
 use page::Page;
 pub use page::{FileMatches, Line, SearchData, SearchResult};
+pub use piped::{Piped, STDIN, is_stdin};
 use scan::{Needle, Scanned};
 use tally::{Found, Tally};
 
@@ -55,7 +59,8 @@ const WHOLE_CONTEXT: usize = 3;
 #[derive(Debug, Clone, Default)]
 pub struct Query {
     pub pattern: String,
-    /// Searched in this order. The current directory if empty.
+    /// Searched in this order. The current directory if empty. `-` is standard
+    /// input, and never a file of that name.
     pub paths: Vec<PathBuf>,
     /// Limits which files in directories are searched.
     pub globs: Globs,
@@ -89,12 +94,19 @@ pub struct Query {
     pub follow: bool,
     /// How far to go down: 1 for the files right in a directory.
     pub max_depth: Option<usize>,
+    /// Standard input that is not searched though no path was given. The output
+    /// says so.
+    pub unread: Option<Unread>,
+    /// What standard input holds, once a search has read it.
+    pub piped: Option<Arc<Piped>>,
 }
 
 /// Fails with `NotFound` if there is no match.
 pub fn search(query: &Query, config: &Config) -> Result<SearchResult, Error> {
-    let query = &query.without_unused();
-    let regex = compile(query)?;
+    let query = query.without_unused();
+    let regex = compile(&query)?;
+    let wanted = Page::new(&query, config).wanted();
+    let query = &query.with_stdin(&regex, wanted, false, config);
     check_negated(query, config)?;
     let mut page = Page::new(query, config);
     run(query, regex, config, &mut page)?;
@@ -112,6 +124,7 @@ pub fn list(
     config: &Config,
 ) -> Result<FilesResult, Error> {
     let regex = compile(query)?;
+    let query = &query.with_stdin(&regex, 0, false, config);
     check_negated(query, config)?;
     let mut files = Files::new(query, limit, config);
     run(query, regex, config, &mut files)?;
@@ -125,6 +138,7 @@ pub fn list(
 /// if the pattern would match in grep, since a plain no would mislead.
 pub fn is_found(query: &Query, config: &Config) -> Result<bool, Error> {
     let regex = compile(query)?;
+    let query = &query.with_stdin(&regex, 0, true, config);
     check_negated(query, config)?;
     let mut tally = Tally::default();
     run(query, regex, config, &mut tally)?;
@@ -144,17 +158,22 @@ pub fn is_found(query: &Query, config: &Config) -> Result<bool, Error> {
     Ok(false)
 }
 
-fn run(query: &Query, regex: Regex, config: &Config, found: &mut impl Found) -> Result<(), Error> {
-    let needle = Needle {
+/// `wanted` is the number of matching lines to keep.
+fn needle(query: &Query, regex: Regex, wanted: usize, config: &Config) -> Needle {
+    Needle {
         before: query.before,
         after: query.after,
         invert: query.invert,
         lacking: query.listing == Some(Listing::Lacking),
         pieces: query.only_matching.then_some(config.max_chars.get()),
-        max_kept: found.wanted(),
+        max_kept: wanted,
         max_chars: Budget::new(config).head_chars(),
         ..Needle::new(regex, &query.pattern)
-    };
+    }
+}
+
+fn run(query: &Query, regex: Regex, config: &Config, found: &mut impl Found) -> Result<(), Error> {
+    let needle = needle(query, regex, found.wanted(), config);
     let roots = query.roots();
     for root in &roots {
         match search_root(query, root, &needle, found) {
@@ -179,6 +198,9 @@ fn search_root(
     needle: &Needle,
     found: &mut impl Found,
 ) -> Result<(), Error> {
+    if is_stdin(root) {
+        return take_stdin(query, root, found);
+    }
     let failed = |error| cannot_read(root, &error);
     let kind = fs::metadata(root).map_err(|error| {
         let mut error = failed(error);
@@ -206,6 +228,21 @@ fn search_root(
             Ok(())
         }
     }
+}
+
+/// Takes what was found when standard input was read, for this pattern or for
+/// another one that it may have meant.
+fn take_stdin(query: &Query, root: &Path, found: &mut impl Found) -> Result<(), Error> {
+    let Some(piped) = &query.piped else {
+        return Err(Error::new(ErrorCode::Io, "standard input was not read"));
+    };
+    let (encoding, lines, matches) = piped.found.as_ref().map_err(Clone::clone)?;
+    let mut others = piped.others.iter();
+    match others.find(|(pattern, _)| *pattern == query.pattern) {
+        Some((_, count)) if !query.is_negated() => found.take(root, encoding, Vec::new(), *count),
+        _ => found.take(root, encoding, lines.clone(), *matches),
+    }
+    Ok(())
 }
 
 fn build(query: &Query) -> Result<Regex, regex::Error> {
@@ -243,7 +280,7 @@ fn compile(query: &Query) -> Result<Regex, Error> {
                 on_one_line(&query.pattern)
             );
             if let Some(command) = command_line(&query.grep_args()) {
-                message += &format!("\nGNU grep has it: {command}");
+                message += &format!("\nGNU grep has it: {}{command}", query.pipe());
             }
             return Error::new(ErrorCode::Usage, message);
         }
@@ -325,15 +362,10 @@ fn grep_readings(query: &Query) -> Vec<(Query, Regex)> {
 /// match are asked for, that leaves out nothing and does not show. So this
 /// fails if the pattern matches nothing at all, but would in grep.
 fn check_negated(query: &Query, config: &Config) -> Result<(), Error> {
-    let is_negated = query.invert || query.listing == Some(Listing::Lacking);
-    if !is_negated || query.fixed || !grep_syntax::looks_like_grep(&query.pattern) {
+    if !query.is_negated() || query.fixed || !grep_syntax::looks_like_grep(&query.pattern) {
         return Ok(());
     }
-    let plain = Query {
-        invert: false,
-        listing: None,
-        ..query.clone()
-    };
+    let plain = query.not_negated();
     let finds = |query: &Query| count(query, build(query).ok()?, config);
     if finds(&plain).is_some() {
         return Ok(());
@@ -370,8 +402,7 @@ fn grep_explanation(pattern: &str) -> &'static str {
 /// which command finds what was probably meant. That is tried first, since the
 /// pattern can be read in more than one way. Returns whether it finds anything.
 fn push_grep_hint(message: &mut String, query: &Query, config: &Config) -> bool {
-    let is_negated = query.invert || query.listing == Some(Listing::Lacking);
-    if is_negated || query.fixed || !grep_syntax::looks_like_grep(&query.pattern) {
+    if query.is_negated() || query.fixed || !grep_syntax::looks_like_grep(&query.pattern) {
         return false;
     }
     let readings = grep_readings(query);
@@ -443,9 +474,19 @@ fn nothing_to_show(query: &Query, config: &Config, tally: &Tally) -> Error {
         _ => "no match for",
     };
     let mut message = format!("{what} '{}'", on_one_line(&query.pattern));
+    if let Some(piped) = &query.piped
+        && query.reads_only_stdin()
+    {
+        message += if piped.is_empty {
+            ": stdin is empty"
+        } else {
+            " in stdin"
+        };
+        message += piped.note();
+    }
     let mut code = ErrorCode::NotFound;
     // Files are searched if they are given as such.
-    let has_globs = !query.globs.is_empty() && query.roots().iter().any(|root| root.is_dir());
+    let has_globs = !query.globs.is_empty() && query.directories().next().is_some();
     let is_left_empty = has_globs && tally.listed == 0;
     let options = query.globs.options();
     if is_left_empty {
@@ -504,6 +545,16 @@ fn nothing_to_show(query: &Query, config: &Config, tally: &Tally) -> Error {
     if has_globs && !is_explained {
         push_glob_hint(&mut message, query, config);
     }
+    match query.unread {
+        Some(Unread::Empty) => {
+            message += "\nthe current directory was searched, as stdin was empty";
+        }
+        Some(_) => {
+            let label = "the current directory was searched and not stdin, which this does";
+            push_command(&mut message, label, &query.for_stdin());
+        }
+        None => {}
+    }
     Error::new(code, message)
 }
 
@@ -516,7 +567,7 @@ fn looks_rewritten(pattern: &str) -> bool {
 
 fn push_command(message: &mut String, label: &str, query: &Query) {
     if let Some(command) = command_line(&query.args(&Overrides::default())) {
-        *message += &format!("\n{label}: {command}");
+        *message += &format!("\n{label}: {}{command}", query.pipe());
     }
 }
 
@@ -573,8 +624,7 @@ fn skips_files(query: &Query, listed: usize, no_ignore: bool, hidden: bool) -> b
         hidden: hidden || query.hidden,
         ..query.clone()
     };
-    let directories = query.roots().into_iter().filter(|root| root.is_dir());
-    let files = directories.flat_map(|root| {
+    let files = query.directories().flat_map(|root| {
         let walk = walk_with(&all, root, false).build();
         walk.filter_map(as_file).filter(Result::is_ok)
     });
@@ -740,6 +790,119 @@ impl Query {
         self.paths.iter().map(PathBuf::as_path).collect()
     }
 
+    fn directories(&self) -> impl Iterator<Item = &Path> {
+        let roots = self.roots().into_iter();
+        roots.filter(|root| !is_stdin(root) && root.is_dir())
+    }
+
+    fn reads_stdin(&self) -> bool {
+        self.paths.iter().any(|path| is_stdin(path))
+    }
+
+    fn reads_only_stdin(&self) -> bool {
+        self.reads_stdin() && self.paths.len() == 1
+    }
+
+    /// Whether lines or files without a match are asked for.
+    fn is_negated(&self) -> bool {
+        self.invert || self.listing == Some(Listing::Lacking)
+    }
+
+    fn not_negated(&self) -> Self {
+        Self {
+            invert: false,
+            listing: None,
+            ..self.clone()
+        }
+    }
+
+    /// Reads standard input if it is one of the paths. What the pattern may
+    /// have meant is looked for as well, since there is no second time.
+    fn with_stdin(&self, regex: &Regex, wanted: usize, is_brief: bool, config: &Config) -> Self {
+        if !self.reads_stdin() {
+            return self.clone();
+        }
+        let mut others = Vec::new();
+        if !self.fixed && grep_syntax::looks_like_grep(&self.pattern) {
+            let plain = self.not_negated();
+            let itself = (plain.clone(), regex.clone());
+            let itself = self.is_negated().then_some(itself);
+            others.extend(itself.into_iter().chain(grep_readings(&plain)));
+        }
+        let others = others.into_iter().map(|(query, regex)| {
+            let needle = needle(&query, regex, 0, config);
+            (query.pattern, needle)
+        });
+        let others: Vec<_> = others.collect();
+        // These need all of the input to tell whether the pattern was meant.
+        let is_brief = is_brief && !(self.is_negated() && !others.is_empty());
+        let needle = needle(self, regex.clone(), wanted, config);
+        let piped = piped::scan(digest::stdin::Input::open(), &needle, &others, is_brief);
+        Self {
+            piped: Some(Arc::new(piped)),
+            ..self.clone()
+        }
+    }
+
+    /// The same search in standard input instead of the current directory.
+    fn for_stdin(&self) -> Self {
+        Self {
+            paths: vec![STDIN.into()],
+            globs: Globs::default(),
+            skip: 0,
+            no_ignore: false,
+            hidden: false,
+            follow: false,
+            max_depth: None,
+            ..self.clone()
+        }
+    }
+
+    /// The same search after the output of the command was saved, which can then
+    /// go on where this one ended.
+    fn with_saved_stdin(&self) -> Self {
+        let paths = self.paths.iter().map(|path| saved(path).to_owned());
+        Self {
+            paths: paths.collect(),
+            ..self.clone()
+        }
+    }
+
+    /// What stands before a command that reads standard input.
+    fn pipe(&self) -> &'static str {
+        if self.reads_stdin() { "COMMAND | " } else { "" }
+    }
+
+    /// What a header adds about standard input, read or not.
+    fn stdin_note(&self) -> &'static str {
+        match (&self.piped, self.unread) {
+            (Some(piped), _) => piped.note(),
+            (None, Some(Unread::Empty)) => " | stdin was empty",
+            (None, Some(_)) => " | stdin not read",
+            (None, None) => "",
+        }
+    }
+
+    /// The same for JSON.
+    fn stdin_state(&self) -> Option<&'static str> {
+        self.unread.map(|unread| match unread {
+            Unread::Empty => "empty",
+            Unread::Silent | Unread::Waiting => "not_read",
+        })
+    }
+
+    fn is_interrupted(&self) -> bool {
+        self.piped.as_ref().is_some_and(|piped| piped.interrupted)
+    }
+
+    /// The command that searches standard input instead, if something is there.
+    pub fn unread_hint(&self) -> Option<String> {
+        let query = self.for_stdin();
+        let is_waiting = self.unread == Some(Unread::Waiting);
+        let command = is_waiting.then(|| command_line(&query.args(&Overrides::default())))?;
+        Some(format!("to search stdin: {}{}", query.pipe(), command?))
+    }
+
     /// The paths as they are named in JSON.
     fn path_names(&self) -> Vec<String> {
         let paths = self.roots().into_iter();
@@ -786,7 +949,7 @@ impl Query {
             args.push("-e".into());
         }
         args.push(self.pattern.clone().into());
-        args.extend(self.roots().into_iter().map(operand));
+        args.extend(self.roots().into_iter().map(path_operand));
         args
     }
 
@@ -856,7 +1019,7 @@ impl Query {
         }
 
         let mut operands: Vec<OsString> = vec![self.pattern.clone().into()];
-        operands.extend(self.paths.iter().map(|path| operand(path)));
+        operands.extend(self.paths.iter().map(|path| path_operand(path)));
         let mut args: Vec<OsString> = vec!["ard".into(), "search".into()];
         if self.pattern.starts_with('-') {
             args.extend(options);
@@ -868,6 +1031,31 @@ impl Query {
         }
         args
     }
+}
+
+/// Stands for the file that the user of a pipe saves the input to.
+const SAVED: &str = "FILE";
+
+fn saved(path: &Path) -> &Path {
+    if is_stdin(path) {
+        Path::new(SAVED)
+    } else {
+        path
+    }
+}
+
+fn path_operand(path: &Path) -> OsString {
+    if is_stdin(path) {
+        STDIN.into()
+    } else {
+        operand(path)
+    }
+}
+
+/// A command that needs a part of standard input that was not shown. That is
+/// gone, so the input has to be saved first.
+fn after_saving(command: &str) -> String {
+    format!("a pipe is read only once; to go on: COMMAND > {SAVED}; {command}")
 }
 
 #[cfg(test)]

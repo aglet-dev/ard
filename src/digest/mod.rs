@@ -2,7 +2,7 @@
 //! the errors in between.
 
 mod collect;
-mod feed;
+pub(crate) mod feed;
 pub mod recognise;
 pub mod stdin;
 
@@ -271,7 +271,7 @@ impl Stream {
 
 /// A single NUL can turn up in the output of a command, and that cannot be read
 /// again. So it takes more of them than for a file.
-fn is_binary(start: &[u8]) -> bool {
+pub(crate) fn is_binary(start: &[u8]) -> bool {
     if start.starts_with(b"%PDF-") {
         return true;
     }
