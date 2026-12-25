@@ -1,23 +1,32 @@
 name: CI
 
+# A pull request is tested once, not a second time for the push to its branch or
+# after it is merged. A release looks for that run, so what is published was
+# tested. Run this by hand on main if its content was never that of a pull request.
 on:
-  push:
   pull_request:
-  # Tests a release before it is published.
-  workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  format:
+  # What is the same on every system, away from the few machines with macOS.
+  lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - run: cargo fmt --check
+      # Every language is optional.
+      - run: cargo clippy --locked --no-default-features -- -D warnings
+      - run: cargo clippy --locked --no-default-features --features python -- -D warnings
 
   test:
     name: ${{ matrix.target }}
@@ -26,13 +35,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Every target runs on its own architecture, so tests run natively.
+        # Every target runs on its own architecture, so tests run natively. Only
+        # Apple silicon is tested and released for now. To have another one
+        # back, move its line here and in release.yml.
+        # - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+        # - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+        # - { os: macos-15-intel, target: x86_64-apple-darwin }
+        # - { os: windows-latest, target: x86_64-pc-windows-msvc }
         include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
           - { os: macos-latest, target: aarch64-apple-darwin }
-          - { os: macos-15-intel, target: x86_64-apple-darwin }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc }
     steps:
       - uses: actions/checkout@v7
       # The shims have to work in zsh. macOS brings it.
@@ -43,11 +54,11 @@ jobs:
       - if: endsWith(matrix.target, '-musl')
         run: sudo apt-get install -y musl-tools
       # One job tests with jj. The others leave those tests out, and say so.
-      - if: matrix.target == 'x86_64-unknown-linux-gnu'
+      - if: matrix.target == 'aarch64-apple-darwin'
         run: |
-          archive=jj-v0.45.1-x86_64-unknown-linux-musl.tar.gz
+          archive=jj-v0.45.1-aarch64-apple-darwin.tar.gz
           curl -fsSLO "https://github.com/jj-vcs/jj/releases/download/v0.45.1/$archive"
-          echo "f35438350b5d61963aac5dd74ede510b31d6b9690769d1a6268cf058cc825f72  $archive" | sha256sum -c -
+          echo "51ba42e3d0682616f6eb015045bfe45289b396f03511f9897f645ce8e9272743  $archive" | shasum -a 256 -c -
           mkdir "$RUNNER_TEMP/jj"
           tar -xzf "$archive" -C "$RUNNER_TEMP/jj" ./jj
           rm "$archive"
@@ -55,11 +66,3 @@ jobs:
           echo ARD_TEST_NEEDS_JJ=1 >> "$GITHUB_ENV"
       - run: cargo clippy --all-targets --locked --target ${{ matrix.target }} -- -D warnings
       - run: cargo test --locked --no-fail-fast --target ${{ matrix.target }}
-      - run: cargo build --release --locked --target ${{ matrix.target }}
-      # Every language is optional.
-      - if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: |
-          cargo clippy --locked --no-default-features -- -D warnings
-          cargo clippy --locked --no-default-features --features python -- -D warnings
-      - if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: cargo test --release --locked --target ${{ matrix.target }} --test performance -- --ignored --nocapture --test-threads=1

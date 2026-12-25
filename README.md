@@ -9,38 +9,37 @@ they are not implemented and exit with code 2.
 
 ## Installing
 
-Download the package for your system from the
-[releases](https://github.com/aglet-dev/ard/releases). It holds one program that
-needs nothing else.
-
-| System | Package |
-| :-- | :-- |
-| Linux, x86_64 | `x86_64-unknown-linux-musl.tar.gz`, for every distribution |
-| macOS, Apple silicon | `aarch64-apple-darwin.tar.gz` |
-| macOS, Intel | `x86_64-apple-darwin.tar.gz` |
-| Windows, x86_64 | `x86_64-pc-windows-msvc.zip` |
-
-There is also a `x86_64-unknown-linux-gnu` package. It needs glibc 2.43, as in
-Ubuntu 26.04, and has no advantage otherwise.
-
-On Linux and macOS:
+**Only Macs with Apple silicon are tested and get packages for now.** On such a Mac:
 
 ```sh
-version=0.7.0
-target=x86_64-unknown-linux-musl   # or the one for your Mac
+version=0.8.0
+target=aarch64-apple-darwin
 url=https://github.com/aglet-dev/ard/releases/download/v$version
 curl -fLO "$url/ard-$version-$target.tar.gz"
 curl -fLO "$url/SHA256SUMS"
-# On macOS: shasum -a 256 instead of sha256sum
-grep "$target.tar.gz" SHA256SUMS | sha256sum -c -
+grep "$target.tar.gz" SHA256SUMS | shasum -a 256 -c -
 tar -xzf "ard-$version-$target.tar.gz"
 mkdir -p ~/.local/bin
-mv "ard-$version-$target/ard" ~/.local/bin/
+mv "ard-$version-$target/ard" ~/.local/bin/ard
 ```
 
-On Windows, compare the output of `Get-FileHash ard-0.7.0-x86_64-pc-windows-msvc.zip`
-with the line in `SHA256SUMS`, unpack the file and move `ard.exe` to a directory
-on `PATH`.
+The package holds one program that needs nothing else. To update, do the same again.
+`~/.local/bin/ard` is written out on purpose: with the [shims](#shims) active,
+`command -v ard` names a link among them, and not the program.
+
+For other systems, there are two ways:
+
+- **[Version 0.7.0](https://github.com/aglet-dev/ard/releases/tag/v0.7.0)** is the last one
+  with packages for Linux, Windows and Intel Macs. Its README shows how to install them.
+- **Build it from source**, with a current Rust and a C compiler. The code for these
+  systems is still there, but newer versions are not tested on them:
+
+  ```sh
+  git clone --depth 1 --branch v0.8.0 https://github.com/aglet-dev/ard
+  cargo install --locked --path ard
+  ```
+
+  `cargo install --git` cannot read this repository, as its commits have SHA-256 names.
 
 `~/.local/bin` has to be on `PATH`; if `ard --version` is not found, add
 `export PATH="$HOME/.local/bin:$PATH"` to the startup file of your shell. Then
@@ -54,8 +53,7 @@ ard shims ~/.ard/shims
 browser downloaded, because it cannot check who made it. A file fetched with
 `curl` as above is not marked that way and runs. If you used a browser, compare
 the checksum first, then remove the mark with
-`xattr -d com.apple.quarantine ~/.local/bin/ard`. Windows may show a SmartScreen
-warning for the same reason.
+`xattr -d com.apple.quarantine ~/.local/bin/ard`.
 
 ## Use by agents
 
