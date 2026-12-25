@@ -544,7 +544,9 @@ fn patterns_written_for_grep_get_an_explanation() {
         let json = json_error(&run(&dir, &[pattern, "--json"]), "usage");
         let message = json["error"]["message"].as_str().unwrap();
         assert!(message.contains(reason), "{message}");
-        assert!(message.contains("unlike in grep"), "{message}");
+        let is_missing = matches!(reason, "look-around" | "backreferences");
+        let hint = ["unlike in grep", "GNU grep has it: grep -rnP "][usize::from(is_missing)];
+        assert!(message.contains(hint), "{message}");
         if let Some(translated) = translated {
             assert!(message.contains(translated), "{message}");
         }

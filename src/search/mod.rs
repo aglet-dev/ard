@@ -237,6 +237,16 @@ fn compile(query: &Query) -> Result<Regex, Error> {
         // line says what is wrong.
         let reason = text.lines().last().unwrap_or(&text);
         let reason = reason.strip_prefix("error: ").unwrap_or(reason);
+        if reason.starts_with("look-around") || reason.starts_with("backreferences") {
+            let mut message = format!(
+                "invalid pattern '{}': {reason}",
+                on_one_line(&query.pattern)
+            );
+            if let Some(command) = command_line(&query.grep_args()) {
+                message += &format!("\nGNU grep has it: {command}");
+            }
+            return Error::new(ErrorCode::Usage, message);
+        }
         let mut message = format!(
             "invalid pattern '{}': {reason}\n\
              unlike in grep, ( ) {{ }} | + ? are operators here unless escaped; -F searches for plain text",
@@ -766,6 +776,18 @@ impl Query {
             globs: self.globs.and(glob).ok()?,
             ..self.clone()
         })
+    }
+
+    /// A search with GNU grep for a pattern that only that one understands.
+    fn grep_args(&self) -> Vec<OsString> {
+        let options = if self.ignore_case { "-rnPi" } else { "-rnP" };
+        let mut args: Vec<OsString> = vec!["grep".into(), options.into()];
+        if self.pattern.starts_with('-') {
+            args.push("-e".into());
+        }
+        args.push(self.pattern.clone().into());
+        args.extend(self.roots().into_iter().map(operand));
+        args
     }
 
     /// Whether the output says where lines are missing in between.
