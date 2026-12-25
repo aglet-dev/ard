@@ -8,6 +8,7 @@ description: Prints functions, types and other symbols whole by their name, sect
 ```sh
 ard symbol open_file                # in all source files below this directory
 ard symbol src/net connect listen   # in one directory, for two names
+ard symbol connect src/net          # the path can also come last
 ard symbol src/a.rs open_file       # in one file
 ard symbol src/a.rs Reader::close   # a member of a type; Reader.close works, too
 ard symbol src/a.rs open_file -N    # only the code, without line numbers
@@ -16,8 +17,9 @@ ard symbol ci.yml 'jobs.test.steps[1]'   # a part of a file with data
 ard symbol HEAD~3:src/a.rs open_file     # as it was three commits ago
 ```
 
-The first of several arguments is the path if there is such a file or directory. If it is a
-name all the same, put `.` before it.
+The first of several arguments is the path if there is such a file or directory, or else
+the last one, unless a symbol has that name. If the path is a name all the same, put `.`
+before the names.
 
 ## Names
 

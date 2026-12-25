@@ -66,7 +66,7 @@ fn the_skill_of_the_program_is_short_and_leads_to_the_others() {
         "ard search 'open|close' src",
         "-W",
         "a.rs:10-40,80-95",
-        "add `-N` to `read` or `symbol`",
+        "add `-N` to `read`, `symbol` or `search`",
         "marked `block`",
         "`next:`",
         "2>&1 | ard",
@@ -161,10 +161,10 @@ fn every_option_is_listed_and_no_other_is_named() {
     }
     let search = printed(&["skills", "search"]);
     for line in [
-        "\nUsage: `ard search [OPTIONS] <PATTERN> [PATH]...`\n",
+        "\nUsage: `ard search [OPTIONS] <PATTERN> [PATH]...` or `ard search [OPTIONS] -e ",
         "\n- `PATTERN`: Regular expression to look for\n",
         "\n- `-g GLOB`, `--glob GLOB`: Search only files that GLOB matches,",
-        "\n- `-F`: ",
+        "\n- `-F`, `--fixed-strings`: ",
     ] {
         assert!(search.contains(line), "{line}");
     }

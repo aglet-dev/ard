@@ -1,6 +1,6 @@
-//! Limits a search to some files, with the globs of `-g`.
+//! Limits a search to some files, with the globs of `-g` and the types of `-t`.
 //!
-//! They have the syntax of `.gitignore`, as in ripgrep, and the last one that
+//! The types are those of ripgrep, and a file has to pass both. Globs have the syntax of `.gitignore`, as in ripgrep, and the last one that
 //! matches a file decides. Two things are different here. A glob only narrows
 //! a search: it never brings back what ignore rules leave out, or a hidden
 //! file. And one with a `/` holds from the path that is searched as well as
@@ -8,10 +8,12 @@
 
 use std::borrow::Cow;
 use std::env;
+use std::ffi::OsString;
 use std::path::Path;
 use std::sync::Arc;
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use ignore::types::{Types, TypesBuilder};
 
 use crate::model::{Error, ErrorCode};
 use crate::reader::on_one_line;
@@ -22,6 +24,9 @@ pub struct Globs {
     /// As they were given, to repeat them in a command.
     texts: Vec<String>,
     rules: Arc<[Rule]>,
+    /// Names of types, and whether files of that type are left out.
+    type_names: Vec<(bool, String)>,
+    types: Option<Types>,
 }
 
 #[derive(Debug)]
@@ -40,11 +45,83 @@ impl Globs {
         Ok(Self {
             rules: rules?,
             texts,
+            ..Self::default()
+        })
+    }
+
+    /// Takes only files of one of the types `only`, and none of the types `not`.
+    pub fn with_types(self, only: &[String], not: &[String]) -> Result<Self, Error> {
+        if only.is_empty() && not.is_empty() {
+            return Ok(self);
+        }
+        let mut builder = TypesBuilder::new();
+        builder.add_defaults();
+        for name in only {
+            builder.select(name);
+        }
+        for name in not {
+            builder.negate(name);
+        }
+        let types = builder.build().map_err(|error| {
+            let message = match error {
+                ignore::Error::UnrecognizedFileType(name) => format!(
+                    "unknown file type '{0}'; types have the names that ripgrep uses, such as \
+                     rust, py or ts; for the ending of a name, use -g '*.{0}'",
+                    on_one_line(&name)
+                ),
+                other => other.to_string(),
+            };
+            Error::new(ErrorCode::Usage, message)
+        })?;
+        let only = only.iter().map(|name| (false, name.clone()));
+        let not = not.iter().map(|name| (true, name.clone()));
+        Ok(Self {
+            type_names: only.chain(not).collect(),
+            types: Some(types),
+            ..self
+        })
+    }
+
+    /// The same with one more glob.
+    pub(super) fn and(&self, glob: &str) -> Result<Self, Error> {
+        let texts = self.texts.iter().cloned().chain([glob.to_owned()]);
+        Ok(Self {
+            type_names: self.type_names.clone(),
+            types: self.types.clone(),
+            ..Self::new(texts.collect())?
         })
     }
 
     pub fn is_empty(&self) -> bool {
-        self.texts.is_empty()
+        self.texts.is_empty() && self.types.is_none()
+    }
+
+    /// The options that select files here, for messages.
+    pub(super) fn options(&self) -> String {
+        let has_type = |excludes: bool| self.type_names.iter().any(|one| one.0 == excludes);
+        let used = [
+            ("-g", !self.texts.is_empty()),
+            ("-t", has_type(false)),
+            ("-T", has_type(true)),
+        ];
+        let used = used.into_iter().filter(|(_, is_used)| *is_used);
+        let used: Vec<&str> = used.map(|(name, _)| name).collect();
+        used.join(" and ")
+    }
+
+    pub(super) fn type_args(&self) -> impl Iterator<Item = OsString> {
+        let names = self.type_names.iter();
+        names.flat_map(|(excludes, name)| {
+            let option = if *excludes { "-T" } else { "-t" };
+            [option.into(), name.into()]
+        })
+    }
+
+    /// Whether a file or directory that is named by itself would pass, going by
+    /// its name.
+    pub fn admits_name(&self, path: &Path) -> bool {
+        let name = path.file_name().map_or(path, Path::new);
+        self.is_empty() || self.admits(&[name], path.is_dir())
     }
 
     pub fn texts(&self) -> &[String] {
@@ -54,6 +131,10 @@ impl Globs {
     /// Whether to search a file, or to enter a directory. `views` is its path
     /// as seen from different places.
     fn admits(&self, views: &[&Path], is_dir: bool) -> bool {
+        let has_type = |types: &Types| !types.matched(views[0], is_dir).is_ignore();
+        if !is_dir && !self.types.as_ref().is_none_or(has_type) {
+            return false;
+        }
         let decides = |rule: &&Rule| views.iter().any(|path| rule.matches(path, is_dir));
         match self.rules.iter().rev().find(decides) {
             Some(rule) => !rule.excludes,

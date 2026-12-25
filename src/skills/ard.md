@@ -17,6 +17,7 @@ ard symbol open_file              # functions or types whole, wherever they are
 ard search 'open|close' src       # where something is; this finds either word
 ard search open_file -W           # the same with the functions around it, whole
 ard search open -l -g '*.rs'      # only the files it is in; -c counts
+ard search -rn open src -A 3      # options of grep and ripgrep work, too
 ard read src/a.rs -s 40 -e 80     # lines, also of files that are not source code
 ard read src/a.rs:10-40,80-95 src/b.rs src/c.rs:200-   # several places at once
 ard read manual.pdf:3-5           # pages of a PDF; Jupyter notebooks work, too
@@ -48,7 +49,7 @@ wins over a file of that name, which is read with `ard ./NAME`.
 
 - A line of code is its number, a tab and the code. A mark after the number tells a match
   (`:`), an added (`+`) or a removed line (`-`). To read code without editing or citing
-  it, add `-N` to `read` or `symbol`, which leaves the numbers out.
+  it, add `-N` to `read`, `symbol` or `search`, which leaves the numbers out.
 - Output that was cut short ends with `next:` and the command that prints more. If you need
   more, run that command as it stands instead of raising the limits.
 - After `COMMAND | ard`, the exit code is that of `ard`, not of COMMAND, unless bash or zsh

@@ -76,8 +76,9 @@ fn options(topic: &str) -> String {
     let command = cli.find_subcommand_mut(topic);
     let mut command = command.cloned().unwrap_or(cli);
     let usage = command.render_usage().to_string();
-    let usage = usage.trim_start_matches("Usage: ");
-    let mut lines = vec![format!("Usage: `{usage}`"), String::new()];
+    let usage = usage.trim_start_matches("Usage: ").lines().map(str::trim);
+    let usage: Vec<String> = usage.map(|form| format!("`{form}`")).collect();
+    let mut lines = vec![format!("Usage: {}", usage.join(" or ")), String::new()];
     let is_global = |arg: &&Arg| arg.is_global_set();
     let (own, global): (Vec<&Arg>, Vec<&Arg>) = listed(&command).partition(|arg| !is_global(arg));
     lines.extend(own.into_iter().chain(global).map(line));

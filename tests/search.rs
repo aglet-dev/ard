@@ -1239,21 +1239,3 @@ fn a_search_without_a_match_says_whether_globs_are_the_reason() {
     );
     assert!(message.ends_with(&command), "{message}");
 }
-
-#[test]
-fn options_of_grep_that_choose_files_lead_to_globs() {
-    let dir = directory("search_globs_tip");
-    for option in [
-        "--include=*.rs",
-        "--exclude-dir=target",
-        "-tpy",
-        "--type=py",
-    ] {
-        let output = run(&dir, &["hit", option]);
-        assert_eq!(output.status.code(), Some(2));
-        let message = text(&output.stderr);
-        let tip = "tip: to search only some files, use -g '*.rs'";
-        assert!(message.contains(tip), "{message}");
-        assert_eq!(message.matches("tip:").count(), 1, "{message}");
-    }
-}

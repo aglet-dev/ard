@@ -430,7 +430,7 @@ pub(crate) fn plural(count: usize, noun: &str) -> String {
 
 /// Escapes control characters: a line break in a file name must not break the
 /// header.
-pub(crate) fn on_one_line(text: &str) -> String {
+pub fn on_one_line(text: &str) -> String {
     text.chars()
         .flat_map(|c| {
             let escaped = c.is_control().then(|| c.escape_default());

@@ -110,7 +110,8 @@ file called `search` is read with `ard ./search`.
 | :-- | :-- |
 | `-s START` | First line, 1 by default |
 | `-e END` | Last line, included |
-| `-n LIMIT` | Number of lines, instead of `-e` |
+| `-n LIMIT` | Number of lines, instead of `-e`; `-20` is short for `-n 20`, and `-n +20` starts at line 20 |
+| `--tail N` | Only the last `N` lines of a file |
 | `--col N` | Only line `START`, from column `N` on, without the line limit |
 | `-N` | Only the code, without line numbers |
 | `--raw` | The JSON of a [notebook](#notebooks-and-pdf-files), as it is in the file |
@@ -132,7 +133,8 @@ file called `search` is read with `ard ./search`.
 ### Without line numbers
 
 `-N` (`--no-line-number`) is for code that is only read, not edited or cited. It adds
-almost nothing to the text of the file, and works for `ard symbol` as well:
+almost nothing to the text of the file, and works for `ard symbol` and `ard search` as
+well:
 
 ```console
 $ ard src/budget.rs:40-41,49-50 -N
@@ -405,8 +407,11 @@ $ ard symbol src Diff::to_text Overrides
 
 - Several names print several symbols within one budget. `next:` then reads the lines
   that did not fit.
-- The first of several arguments is the path if there is a file or directory of that
-  name. Put `.` before it if it is a name all the same.
+- The path can come first, or last as in grep: `ard symbol open src/net`. The first of
+  several arguments is the path if there is a file or directory of that name, or else
+  the last one. Put `.` before the names if it is a name all the same. A directory at
+  the end that also is the name of a symbol, such as `net`, is taken for the name, and
+  a note gives the command that looks in the directory.
 - `see also:` below the code tells where other files declare the symbol or add to it,
   such as a header in C or an extension in Swift.
 - Twenty symbols are listed at a time (`ARD_MAX_MATCHES`), and `next:` goes on.
@@ -619,15 +624,45 @@ src/symbol.rs
 | `-l` | Only the names of the files with a match |
 | `-c` | Only these names, each with its number of matching lines |
 | `-g GLOB` | Search only files that `GLOB` matches, or with `'!GLOB'` only the others |
+| `-L` | Only the names of the files without a match |
+| `-t TYPE`, `-T TYPE` | Search only files of this type, or none of it; types have the names that ripgrep uses, such as `rust`, `py` or `ts` |
 | `-W` | The whole function or type around each match, as in `git grep -W` |
-| `-C N` | Lines of context on each side of a match |
-| `-i` | Ignore case |
+| `-C N`, `-A N`, `-B N` | Lines of context on each side of a match, after it, or before it |
+| `-o` | Only what matches, each match on a line of its own |
+| `-N` | No line numbers |
+| `-v` | The lines that do not match |
+| `-e PATTERN` | Another pattern to look for; then all other arguments are paths |
+| `-i`, `-S` | Ignore case; with `-S`, only if the pattern has no uppercase letter |
 | `-F` | The pattern is plain text |
+| `-w`, `-x` | Match only whole words, or whole lines |
+| `-q` | Print nothing; the exit code tells whether there is a match |
 | `-m MAX` | Matching lines to print, over all files, 20 by default; with `-l` and `-c`, files to list |
 | `--skip N` | Pass over the first `N` matching lines, or files with `-l` and `-c`, as `next:` does |
 | `--no-ignore` | Search files that `.gitignore` and `.ignore` exclude, too |
 | `--hidden` | Search hidden files, too; `.git` only together with `--no-ignore` |
+| `--follow` | Follow symbolic links in directories |
+| `--max-depth N` | Go down at most `N` levels of directories |
 
+- **Commands written for grep and ripgrep mostly work as they are**, such as
+  `ard search -rnE 'foo|bar' src --include='*.py' --exclude-dir=node_modules -A3`.
+  Options can be joined, as in `-rnA3`, and have their long names, too.
+  - What is the case anyway changes nothing: `-r`, `-n`, `-H`, `-h`, `-I`, `-s`, `-E`,
+    `-P`, `--color`, `--heading`, `--sort path`, `-j` and the like.
+  - Others are taken as what `ard` has for them, which `next:` then shows:
+    `--include` and `--exclude` as `-g`, `-u` as `--no-ignore`, `-R` as `--follow`, `-3`
+    as `-C 3`, `-G` by translating the pattern, `--max-columns` as `--max-line-len`.
+  - What `ard` does not have is refused with a reason and the command without it, such
+    as `--column`, `-U`, `-a`, `-z`, `--replace`, `--count-matches` or `--files`. An
+    option is never ignored if the output would mean something else.
+  - Some differ. `-m` counts over all files, not in each. `-L` is that of grep; what it
+    is in ripgrep is `--follow`. `-c` counts lines, also with `-o`. A file has to pass
+    both `-g` and `-t`, where in ripgrep `-g` alone can let it in. `--include` and
+    `--exclude` hold together, whichever comes first.
+- `-o` leaves out matches of no length, and shows no context. `-A` and `-B` win over
+  `-C`, in any order, as in grep.
+- With `-v`, `-L` and `-q`, a pattern for grep such as `foo\|bar` that matches nothing
+  here would go unnoticed. If it is found when read as grep does, that is an error with
+  the translated command.
 - The pattern has the [syntax of the Rust regex
   crate](https://docs.rs/regex/latest/regex/#syntax) and is matched against one
   line at a time. **It differs from that of grep:** `foo|bar` finds either word,
@@ -642,9 +677,9 @@ src/symbol.rs
   `total_matches`, `total_files` and `remaining_matches`. Files that could not be
   read are named at the end, and the total is then `at least` that number.
 - `-l` and `-c` list files in path order up to the character budget; the limit of 20
-  is for matching lines only. They leave out files without a match, count lines and
-  not every match in a line, and name the file even if there is only one. `-c` wins
-  over `-l`. With `--json`, both give the count of each file.
+  is for matching lines only. They leave out files without a match, which `-L` lists,
+  count lines and not every match in a line, and name the file even if there is only
+  one. `-c` wins over `-l`. With `--json`, both give the count of each file.
 - `-g` takes globs as ripgrep does: `'*.{ts,tsx}'` on every level, `'src/**/*.rs'` by
   path, `'!tests'` to leave something out. It can be repeated, and the last glob that
   matches a file decides. Quote it, or the shell may expand it. In three ways it
@@ -666,8 +701,8 @@ src/symbol.rs
   are searched in this order.
 - Where a match is far into a long line, the part around it is shown.
 - Files that are binary, hidden or excluded by ignore rules are left out, and
-  symbolic links are not followed. A file given as `PATH` is always searched.
-  Ignore rules hold outside of Git repositories as well.
+  symbolic links are not followed without `--follow`. A file given as `PATH` is always
+  searched. Ignore rules hold outside of Git repositories as well.
 - In Git Bash on Windows, a pattern that starts with `/` is turned into a Windows
   path before `ard` sees it. Write `[/]api` for `/api`, and `-g ./src` for `-g /src`.
 

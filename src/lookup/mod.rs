@@ -53,11 +53,16 @@ pub struct Request {
     pub skip: usize,
     /// For directories.
     pub filter: Filter,
+    /// The last of the names is a directory as well. `with_directory_last` sets
+    /// this.
+    pub directory_last: bool,
 }
 
 impl Request {
-    /// Takes `[PATH] NAME...`. The first argument is a path if there is a file
-    /// or directory of that name, or if it can only be meant as one. A single
+    /// Takes `[PATH] NAME...`, or `NAME... PATH` as in grep. The first argument
+    /// is a path if there is a file or directory of that name, or if it can only
+    /// be meant as one; otherwise the last, if it can only be meant as one. For
+    /// a directory such as `src`, `with_directory_last` decides. A single
     /// argument is a name.
     pub fn parse(args: &[OsString]) -> Result<Self, Error> {
         let usage = |message: String| Error::new(ErrorCode::Usage, message);
@@ -78,21 +83,11 @@ impl Request {
             [first, rest @ ..] => {
                 if looks_like_path(first) || fs::metadata(first).is_ok() {
                     (Some(PathBuf::from(first)), rest)
+                } else if let [names @ .., last] = args
+                    && can_only_be_path(last)
+                {
+                    (Some(PathBuf::from(last)), names)
                 } else {
-                    // The order in which grep takes them.
-                    let is_path =
-                        |arg: &OsString| looks_like_path(arg) && fs::metadata(arg).is_ok();
-                    if let [names @ .., last] = args
-                        && is_path(last)
-                    {
-                        let mut message = "the path comes before the names".to_owned();
-                        let command = ["ard".into(), "symbol".into(), operand(Path::new(last))];
-                        let command = [&command, names].concat();
-                        if let Some(command) = command_line(&command) {
-                            message += &format!(": {command}");
-                        }
-                        return Err(usage(message));
-                    }
                     (None, args)
                 }
             }
@@ -106,6 +101,43 @@ impl Request {
             names: names.iter().map(name).collect::<Result<_, _>>()?,
             ..Self::default()
         })
+    }
+
+    /// Takes a last name such as `src` for the directory to look in, if there is
+    /// one and no symbol has the name. If a symbol has it, either can be meant,
+    /// and it stays a name.
+    pub fn with_directory_last(mut self, config: &Config) -> Self {
+        let Some((last, names)) = self.names.split_last() else {
+            return self;
+        };
+        if self.path.is_some() || names.is_empty() || !Path::new(last).is_dir() {
+            return self;
+        }
+        let alone = Self {
+            names: vec![last.clone()],
+            skip: 0,
+            ..self.clone()
+        };
+        let found = in_tree(&alone, config).ok().and_then(|mut one| one.pop());
+        match found {
+            Some(Err(missing)) if missing.error.code == ErrorCode::NotFound => {
+                self.path = self.names.pop().map(PathBuf::from);
+            }
+            _ => self.directory_last = true,
+        }
+        self
+    }
+
+    /// Says how to look in the directory that has the name of a symbol.
+    pub fn directory_note(&self) -> Option<String> {
+        let (last, names) = self.names.split_last()?;
+        let mut command = vec!["ard".into(), "symbol".into(), operand(Path::new(last))];
+        command.extend(names.iter().map(OsString::from));
+        let command = command_line(&command).filter(|_| self.directory_last)?;
+        Some(format!(
+            "note: '{last}' was taken for the name of a symbol; to look in the directory: \
+             {command}\n"
+        ))
     }
 
     /// The file, if it is not a directory. A path that does not exist is taken
@@ -142,6 +174,23 @@ fn looks_like_path(arg: &OsStr) -> bool {
     let is_separator = |byte: &u8| *byte == b'/' || (cfg!(windows) && *byte == b'\\');
     let has_separator = arg.as_encoded_bytes().iter().any(is_separator);
     (has_separator && !is_operator) || Language::of(Path::new(arg)).is_some()
+}
+
+/// Whether the last argument, after one that is no path, can be no name.
+fn can_only_be_path(arg: &OsStr) -> bool {
+    let is_separator = |byte: &u8| *byte == b'/' || (cfg!(windows) && *byte == b'\\');
+    let ends_as_directory = arg.as_encoded_bytes().last().is_some_and(is_separator);
+    // A heading can be `Input/Output`.
+    looks_like_path(arg)
+        && (ends_as_directory
+            || Language::of(Path::new(arg)).is_some()
+            || fs::metadata(arg).is_ok())
+}
+
+/// Whether a name and a file are given in this order, as for grep, where the
+/// file comes first.
+pub fn is_name_before_file(first: &OsStr, second: &OsStr) -> bool {
+    !looks_like_path(first) && fs::symlink_metadata(first).is_err() && can_only_be_path(second)
 }
 
 /// A name that is not the name of one symbol.
@@ -323,9 +372,18 @@ fn in_tree(request: &Request, config: &Config) -> Result<Vec<Result<Pick, Missin
     let scans = in_parallel(&files, |path| scan(path, &request.names, &words));
     let scans: Vec<Scan> = scans.into_iter().flatten().collect();
     let names = request.names.iter().enumerate();
-    Ok(names
-        .map(|(index, name)| select(index, name, &scans, &files, request, config))
-        .collect())
+    let picks = names.map(|(index, name)| {
+        let picked = select(index, name, &scans, &files, request, config);
+        picked.map_err(|mut missing| {
+            let is_missing = missing.error.code == ErrorCode::NotFound;
+            if is_missing && request.names.len() > 1 && Path::new(name).is_dir() {
+                missing.error.message +=
+                    "; it is a directory, but one path can be given, as the first argument";
+            }
+            missing
+        })
+    });
+    Ok(picks.collect())
 }
 
 /// Whether there are more source files than those that were listed.

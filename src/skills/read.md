@@ -11,6 +11,7 @@ ard read src/a.rs -s 40 -e 80           # lines 40 to 80, both included
 ard read src/a.rs:10-40,80-95           # two ranges of a file
 ard read src/a.rs:10-40 src/b.rs src/c.rs:200-   # a range, a file, from line 200 on
 ard read src/a.rs src/b.rs -n 30        # the first 30 lines of each
+ard read src/a.rs --tail 20             # the last 20 lines
 ard read src/a.rs:10-40 -N              # only the code, without line numbers
 ard read HEAD~3:src/a.rs:10-40          # as it was three commits ago
 ard read manual.pdf:3-5                 # pages 3 to 5
@@ -18,7 +19,8 @@ ard read out.log --log                  # start, end and errors of a log
 cargo test 2>&1 | ard                   # the same for output that is piped in
 ```
 
-`ard FILE` is short for `ard read FILE`.
+`ard FILE` is short for `ard read FILE`. As in head and
+tail, `ard read FILE -20` prints 20 lines, and `ard read FILE -n +20` starts at line 20.
 
 ## Output
 
