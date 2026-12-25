@@ -4,8 +4,8 @@ Agent Read: a command-line tool that lets AI agents read code within a fixed
 character budget.
 
 **Status: early release.** `ard read`, `outline`, `symbol`, `search`, `diff`, `log`,
-`blame` and the shims work. `batch` and `mcp` are planned: they report that they are not
-implemented and exit with code 2.
+`blame`, `skills` and the shims work. `batch` and `mcp` are planned: they report that
+they are not implemented and exit with code 2.
 
 ## Installing
 
@@ -59,13 +59,32 @@ warning for the same reason.
 
 ## Use by agents
 
-`ard --help` tells an agent what it needs to start: which command to use when, how
-to go on after output that was cut short, and what the exit codes mean. One line
-in the instructions of the agent, such as `AGENTS.md`, is enough:
+`ard --help` is written for agents, not for people. It prints an [Agent
+Skill](https://agentskills.io/specification), that is a whole `SKILL.md`: which command
+to use when, how to go on after output that was cut short, and what the exit codes mean.
+`ard skills COMMAND` prints one for each command, with all of its options. One line in the
+instructions of the agent, such as `AGENTS.md`, is enough:
 
 ```text
 Read and search code with `ard`. Run `ard --help` once to learn how.
 ```
+
+Or save the skill where the agent looks for skills, so that it is only read when it is
+needed. For Claude Code, that is:
+
+```sh
+mkdir -p ~/.claude/skills/ard
+ard --help > ~/.claude/skills/ard/SKILL.md
+```
+
+This one leads to the others, so they do not have to be saved. Save it again after an
+update of `ard`.
+
+| Command | Prints |
+| :-- | :-- |
+| `ard --help`, `ard skills`, `ard help` | The skill of `ard` as a whole |
+| `ard skills search`, `ard search --help`, `ard help search` | All about one command |
+| `ard skills search --json` | The same, in the field `text` of `data` |
 
 ## Reading
 

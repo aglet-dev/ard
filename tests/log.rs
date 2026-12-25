@@ -71,10 +71,11 @@ fn output_without_text_is_not_taken_for_missing_input() {
 
 #[test]
 fn without_a_pipe_or_a_file_there_is_help() {
-    for args in [&[][..], &["--max-chars", "10"]] {
+    let skill = "---\nname: ard\n";
+    for (args, expected) in [(&[][..], skill), (&["--max-chars", "10"], "Usage: ard")] {
         let output = ard(args).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}");
-        assert!(text(&output.stderr).contains("Usage: ard"), "{args:?}");
+        assert!(text(&output.stderr).contains(expected), "{args:?}");
     }
     for args in [&["--help"][..], &["-V"], &["--version"]] {
         let output = pipe(b"ignored\n", args);
