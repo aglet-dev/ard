@@ -285,7 +285,10 @@ fn every_example_works() {
             isolate(&mut command);
             repo.isolate(&mut command);
             command.current_dir(&repo.root).env("PATH", &path);
-            command.env("HOME", &repo.root).env("COMMAND", "cat ci.yml");
+            // Bash and Windows each have a variable for the home directory.
+            command.env("HOME", &repo.root);
+            command.env("USERPROFILE", &repo.root);
+            command.env("COMMAND", "cat ci.yml");
             let output = command.output().unwrap();
             let errors = String::from_utf8_lossy(&output.stderr);
             assert_eq!(errors, "", "{name}: {example}");
