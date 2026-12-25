@@ -407,6 +407,19 @@ fn what_does_not_work_is_refused_with_the_command_that_does() {
     let error = json_error(&{ output }.current_dir(&dir).output().unwrap(), "usage");
     assert_eq!(error["command"], "search");
 
+    // Neither is there a way to write these patterns.
+    for (pattern, command) in [
+        ("(?<=x)hit", "grep -rnP (?<=x)hit lib"),
+        (r"(h)\1", r"grep -rnP (h)\1 lib"),
+    ] {
+        let (code, _, error) = line(&dir, &format!("search -P {pattern} lib"));
+        assert_eq!(code, 2);
+        assert!(
+            error.ends_with(&format!("\nGNU grep has it: {command}\n")),
+            "{error}"
+        );
+    }
+
     // An option that nobody knows is no pattern either.
     let (code, _, error) = line(&dir, "search --nonsense hit");
     assert_eq!(code, 2);
