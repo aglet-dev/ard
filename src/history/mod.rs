@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
-use self::repository::Repository;
+use self::repository::{Repository, SHORT_COMMIT};
 use crate::diff::patch;
 use crate::diff::vcs::{failure, path_from_bytes};
 use crate::model::Error;
@@ -40,6 +40,9 @@ pub struct Commit {
     /// Older commits exist, but this clone does not have them, so this one
     /// seems to have added everything.
     pub shallow: bool,
+    /// `false` for a working copy of jj with changes that jj has not recorded
+    /// yet: `commit` was made for this answer, and jj will name it differently.
+    pub recorded: bool,
     #[serde(skip)]
     message: String,
     /// What follows the fields: the file, or a patch.
@@ -73,6 +76,7 @@ impl Commit {
             }
             commits.push(Self {
                 shallow: shallow.contains(&commit),
+                recorded: true,
                 parents: parents.split_whitespace().count(),
                 author: on_one_line(author.trim()),
                 subject: subject(&message),
@@ -86,13 +90,27 @@ impl Commit {
         Ok(commits)
     }
 
-    /// `1a2b3c4 2024-01-31 Add a thing`.
+    /// `1a2b3c4 2024-01-31 Add a thing`. In jj, the commit follows the change:
+    /// `qpvuntsm 1a2b3c4d5e6f 2024-01-31 Add a thing`.
     fn line(&self) -> String {
         format!("{} {}", self.head(), self.title())
     }
 
     fn head(&self) -> String {
-        format!("{} {}", self.name, self.date)
+        // A name of git, or of a change with several commits, is the commit.
+        if self.commit.starts_with(&self.name) || !self.recorded {
+            return format!("{} {}", self.name, self.date);
+        }
+        let commit = self.commit.get(..SHORT_COMMIT).unwrap_or(&self.commit);
+        format!("{} {commit} {}", self.name, self.date)
+    }
+
+    /// Why `head` leaves out the commit.
+    fn unrecorded_note(&self) -> &'static str {
+        match self.recorded {
+            true => "",
+            false => " | not recorded yet",
+        }
     }
 
     fn title(&self) -> &str {

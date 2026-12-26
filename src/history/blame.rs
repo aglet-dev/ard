@@ -168,6 +168,7 @@ pub fn blame(query: &Query, config: &Config) -> Result<Blame, NotFound> {
                 if commit.shallow {
                     let _ = write!(line, " | {OLDER}");
                 }
+                line += commit.unrecorded_note();
                 line
             }
         };
@@ -332,6 +333,7 @@ impl Subject {
         let mut commits = self.repository.commits_of(&ids)?;
         if self.jj.is_some() {
             self.repository.name_by_jj(&mut commits, None)?;
+            self.repository.mark_unrecorded(commits.iter_mut())?;
         }
         let by_id = commits.into_iter();
         Ok(by_id

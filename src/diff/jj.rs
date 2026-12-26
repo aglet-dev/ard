@@ -13,6 +13,9 @@ use super::vcs::{Change, Status, failure, in_calls, path_from_bytes, run, usage}
 use crate::model::Error;
 
 pub const ON_THE_SIDE: &str = "--no-integrate-operation";
+/// Told if jj refuses to look at the working copy.
+pub const STALE: &str = "jj has not taken in the last change of this repository, such as a commit \
+     made with git; run 'jj status' once, then repeat this command";
 
 pub struct Jj {
     root: PathBuf,
@@ -207,10 +210,7 @@ pub fn explained(error: Error) -> Error {
         return failure("jj 0.41 or newer is needed: older ones cannot compare without recording");
     }
     if error.message.contains("working copy is stale") {
-        return failure(
-            "jj has not taken in the last change of this repository, such as a commit made with \
-             git; run 'jj status' once, then repeat this command",
-        );
+        return failure(STALE);
     }
     error
 }

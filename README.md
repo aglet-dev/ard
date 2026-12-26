@@ -884,9 +884,26 @@ v0.5.0:src/budget.rs:100-112 of 323 | method Budget::admit
 | `ard log --full -n 1 A` | Author and whole message of one commit |
 | `ard blame FILE:10-40`, `FILE NAME` | The commits of some lines, or of a function or type |
 
-- **In jj, use `-r`**: `ard read -r @- FILE` and `ard log -r 'main..@'`. Output then
-  names changes instead of commits, and `@` for the working copy. In a repository of
-  both, `-r` asks jj and everything else asks git, as for `ard diff`.
+- **In jj, use `-r`**: `ard read -r @- FILE` and `ard log -r 'main..@'`. In a repository
+  of both, `-r` asks jj and everything else asks git, as for `ard diff`. `log` and
+  `blame` then tell the change and the commit, and `@` stands for the change of the
+  working copy:
+
+  ```console
+  $ ard log -r ::@
+  ::@ | 3 commits
+  @ 2026-12-26 (no description) | not recorded yet
+  rstsksrn f0c52696ceca 2026-12-26 Open the file twice
+  vxxtxlnm 9025e8c8057b 2026-12-26 Add the reader
+  ```
+
+  `not recorded yet` means that files have changed since jj last looked, so there is no
+  commit yet that jj will know later. A change that stands for several commits is left
+  out, and each line has only its commit.
+- **`ard log --ignore-working-copy`** does what it does in `jj log`: the files are not
+  looked at, and the working copy is taken as jj last recorded it. Nothing at all is
+  written then, not even an unused object. It also works after a commit made with git,
+  where `ard log -r` otherwise asks you to run `jj status` first.
 - **A file is followed through renames.** `renamed from` marks where its name changed:
   use the new name for that commit and those above it, and the old one below.
 - In `REVISION:FILE`, the file can be given from the current directory or, as in git,

@@ -1015,7 +1015,11 @@ fn jj_history_has_the_names_of_changes() {
     let lines: Vec<&str> = log.lines().collect();
     assert_eq!(lines.len(), 5, "{log}");
     assert_eq!(lines[0], "::@ | 4 commits");
-    assert!(lines[1].starts_with("@ ") && lines[1].ends_with(" (no description)"));
+    assert!(lines[1].starts_with("@ "), "{log}");
+    assert!(
+        lines[1].ends_with(" (no description) | not recorded yet"),
+        "{log}"
+    );
     assert!(lines[2].starts_with(&three) && lines[2].ends_with(" Rename it"));
 
     let all = ["", "Rename it", "Open twice", "Add the reader"];
@@ -1093,6 +1097,133 @@ fn jj_history_has_the_names_of_changes() {
         assert!(message.contains(expected), "{args:?}: {message}");
     }
     assert_eq!(jj_state(&repo), before);
+}
+
+/// The change and the commit of a revision, as `ard log` has them.
+fn names(repo: &Repo, revision: &str) -> [String; 2] {
+    ["change_id.shortest(8)", "commit_id.short(12)"].map(|template| {
+        let args = ["--ignore-working-copy", "log", "--no-graph", "-r"];
+        repo.run("jj", &[&args[..], &[revision, "-T", template]].concat())
+    })
+}
+
+#[test]
+fn jj_commits_are_told_with_their_changes() {
+    for option in ["--colocate", "--no-colocate"] {
+        let Some(repo) = Repo::jj(&format!("jj_commit_ids{option}"), option) else {
+            return;
+        };
+        let jj = |args: &[&str]| repo.run("jj", args);
+        repo.write("a.rs", "fn a() {\n    1;\n}\n");
+        jj(&["commit", "--message=one"]);
+        repo.write("a.rs", "fn a() {\n    2;\n}\n");
+        jj(&["commit", "--message=two"]);
+        let [change, commit] = names(&repo, "@-");
+        let [_, working_copy] = names(&repo, "@");
+        let told = format!("{change} {commit} ");
+
+        for args in [
+            &["log", "-r", "::@"][..],
+            &["log", "-r", "::@", "a.rs"],
+            &["log", "-r", "::@", "a.rs", "a"],
+            &["log", "--full", "-r", "@-"],
+        ] {
+            let log = repo.ard(args);
+            assert_eq!(log.matches(&told).count(), 1, "{args:?}: {log}");
+        }
+        let blame = repo.ard(&["blame", "-r", "@-", "a.rs"]);
+        // In a repository of both, a file is blamed by git where it can be.
+        assert!(blame.contains(&commit[..7]), "{blame}");
+        if option == "--no-colocate" {
+            assert_eq!(blame.matches(&told).count(), 1, "{blame}");
+        }
+        // Either name can be used again.
+        for name in [&change, &commit] {
+            let old = repo.ard(&["read", &format!("{name}:a.rs:2")]);
+            assert!(old.ends_with("2\t    2;\n"), "{old}");
+        }
+
+        // The working copy has a commit once jj has recorded it.
+        let log = repo.ard(&["log", "-r", "@"]);
+        assert!(log.contains(&format!("\n@ {working_copy} ")), "{log}");
+        assert_eq!(
+            repo.json(&["log", "-r", "@"])["data"]["commits"][0]["recorded"],
+            true
+        );
+        let before = jj_state(&repo);
+        repo.write("a.rs", "fn a() {\n    3;\n}\n");
+        let log = repo.ard(&["log", "-r", "::@", "a.rs"]);
+        let first = log.lines().nth(1).unwrap();
+        assert!(
+            first.starts_with("@ 20") && first.ends_with(" (no description) | not recorded yet"),
+            "{log}"
+        );
+        assert!(log.contains(&told), "{log}");
+        let json = repo.json(&["log", "-r", "::@"]);
+        let recorded = json["data"]["commits"].as_array().unwrap();
+        let recorded: Vec<_> = recorded.iter().map(|one| &one["recorded"]).collect();
+        assert_eq!(recorded, [false, true, true]);
+
+        // Or it is taken as jj has it.
+        let all = state(&repo.root);
+        let log = repo.ard(&["log", "--ignore-working-copy", "-r", "::@", "-n", "1"]);
+        assert!(log.contains(&format!("\n@ {working_copy} ")), "{log}");
+        assert!(
+            log.ends_with("next: ard log --skip 1 -n 1 --ignore-working-copy -r ::@\n"),
+            "{log}"
+        );
+        for args in [
+            &["log", "--ignore-working-copy", "-r", "::@", "a.rs"][..],
+            &["log", "--ignore-working-copy", "-r", "::@", "a.rs", "a"],
+        ] {
+            assert_eq!(subjects(&repo.json(args)), ["two", "one"], "{args:?}");
+        }
+        assert!(state(&repo.root) == all, "something was written");
+        assert_eq!(jj_state(&repo), before);
+    }
+}
+
+#[test]
+fn jj_changes_with_several_commits_are_named_by_commit() {
+    let Some(repo) = Repo::jj("jj_divergent", "--no-colocate") else {
+        return;
+    };
+    let jj = |args: &[&str]| repo.run("jj", args);
+    jj(&["commit", "--message=one"]);
+    let operation = jj(&["op", "log", "--no-graph", "-n1", "-T", "id.short()"]);
+    jj(&["describe", "@-", "--message=left"]);
+    let at = format!("--at-operation={operation}");
+    jj(&[&at, "describe", "@-", "--message=right"]);
+    for side in ["left", "right"] {
+        let revset = format!("description(substring:{side})");
+        let [_, commit] = names(&repo, &revset);
+        let log = repo.ard(&["log", "-r", &revset]);
+        let line = log.lines().nth(1).unwrap();
+        assert!(line.starts_with(&format!("{commit} 20")), "{log}");
+        assert!(line.ends_with(side), "{log}");
+    }
+}
+
+#[test]
+fn jj_history_can_be_read_before_jj_takes_in_a_commit_of_git() {
+    let Some(repo) = Repo::jj("jj_stale", "--colocate") else {
+        return;
+    };
+    let jj = |args: &[&str]| repo.run("jj", args);
+    repo.write("a.txt", "a\n");
+    jj(&["commit", "--message=one"]);
+    jj(&["bookmark", "create", "main", "--revision=@-"]);
+    repo.write("a.txt", "b\n");
+    repo.run("git", &["commit", "--quiet", "--all", "--message=two"]);
+
+    let message = repo.error(&["log", "-r", "main"], 2);
+    assert!(message.contains("run 'jj status' once"), "{message}");
+    assert!(message.contains("with --ignore-working-copy"), "{message}");
+    let json = repo.json(&["log", "-r", "main", "--ignore-working-copy"]);
+    assert_eq!(subjects(&json), ["one"]);
+    // There is no such option for other commands.
+    let message = repo.error(&["read", "-r", "main", "a.txt"], 2);
+    assert!(!message.contains("--ignore-working-copy"), "{message}");
 }
 
 #[test]
