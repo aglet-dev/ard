@@ -12,7 +12,7 @@ they are not implemented and exit with code 2.
 **Only Macs with Apple silicon are tested and get packages for now.** On such a Mac:
 
 ```sh
-version=0.8.0
+version=0.9.0
 target=aarch64-apple-darwin
 url=https://github.com/aglet-dev/ard/releases/download/v$version
 curl -fLO "$url/ard-$version-$target.tar.gz"
@@ -35,7 +35,7 @@ For other systems, there are two ways:
   systems is still there, but newer versions are not tested on them:
 
   ```sh
-  git clone --depth 1 --branch v0.8.0 https://github.com/aglet-dev/ard
+  git clone --depth 1 --branch v0.9.0 https://github.com/aglet-dev/ard
   cargo install --locked --path ard
   ```
 
@@ -885,9 +885,8 @@ v0.5.0:src/budget.rs:100-112 of 323 | method Budget::admit
 | `ard blame FILE:10-40`, `FILE NAME` | The commits of some lines, or of a function or type |
 
 - **In jj, use `-r`**: `ard read -r @- FILE` and `ard log -r 'main..@'`. In a repository
-  of both, `-r` asks jj and everything else asks git, as for `ard diff`. `log` and
-  `blame` then tell the change and the commit, and `@` stands for the change of the
-  working copy:
+  of both, `-r` asks jj and everything else asks git, as for `ard diff`. `log` then tells
+  the change and the commit, and `@` stands for the change of the working copy:
 
   ```console
   $ ard log -r ::@
@@ -900,6 +899,9 @@ v0.5.0:src/budget.rs:100-112 of 323 | method Budget::admit
   `not recorded yet` means that files have changed since jj last looked, so there is no
   commit yet that jj will know later. A change that stands for several commits is left
   out, and each line has only its commit.
+- **`ard blame` tells both names, too**, in a repository of jj alone. In one of both, it
+  does so for `CHANGE:FILE`, while `ard blame FILE` and `ard blame -r REVSET FILE` have
+  only the commits, named as in git.
 - **`ard log --ignore-working-copy`** does what it does in `jj log`: the files are not
   looked at, and the working copy is taken as jj last recorded it. Nothing at all is
   written then, not even an unused object. It also works after a commit made with git,
