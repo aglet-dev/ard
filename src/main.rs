@@ -264,6 +264,10 @@ struct LogArgs {
     #[arg(short, long, value_name = "REVSET")]
     revisions: Option<String>,
 
+    /// In jj, do not look at the files of the working copy, and take it as last recorded
+    #[arg(long)]
+    ignore_working_copy: bool,
+
     /// Of several symbols with the name, take the innermost one that holds line N
     #[arg(long, value_name = "N", value_parser = config::parse_limit)]
     line: Option<NonZeroUsize>,
@@ -991,6 +995,7 @@ fn print_history(cli: &Cli, args: &LogArgs) -> Result<Vec<u8>, Failure> {
         revisions: args.revisions.clone(),
         line: args.line.map(NonZeroUsize::get),
         full: args.full,
+        ignore_working_copy: args.ignore_working_copy,
         limit: args.limit.map(NonZeroUsize::get),
         skip: args.skip,
     };

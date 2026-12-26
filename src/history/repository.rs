@@ -4,9 +4,11 @@
 //! What jj alone knows are its revisions, and the names it has for commits.
 
 use std::cell::{OnceCell, RefCell};
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+use super::Commit;
 use crate::diff::git;
 use crate::diff::jj::{ON_THE_SIDE, explained, operation_in};
 use crate::diff::vcs::{Failure, Found, Output, Places, call_with, failure, usage};
@@ -26,7 +28,9 @@ const SETTINGS: [&str; 7] = [
 
 /// Characters of a name that is no longer than it has to be.
 const SHORT_CHANGE: usize = 8;
-const SHORT_COMMIT: usize = 12;
+pub(crate) const SHORT_COMMIT: usize = 12;
+/// Makes jj take the working copy as it last recorded it.
+const AS_RECORDED: &str = "--ignore-working-copy";
 
 pub(crate) struct Repository {
     pub places: Places,
@@ -37,6 +41,8 @@ pub(crate) struct Repository {
     store: OnceCell<PathBuf>,
     /// The operation of jj that recorded the working copy, for later calls.
     operation: RefCell<Option<String>>,
+    /// Leave the files of the working copy alone, and what jj has of them as it is.
+    pub ignores_working_copy: bool,
 }
 
 /// A commit as jj knows it.
@@ -67,6 +73,7 @@ impl Repository {
             has_jj: found.has_jj,
             store: OnceCell::new(),
             operation: RefCell::new(None),
+            ignores_working_copy: false,
         })
     }
 
@@ -94,7 +101,7 @@ impl Repository {
         if let Some(store) = self.store.get() {
             return Ok(store);
         }
-        let args = ["--no-pager", "--ignore-working-copy", "git", "root"];
+        let args = ["--no-pager", AS_RECORDED, "git", "root"];
         let output = call_with("jj", &args, &self.root, &[])?.checked("jj")?;
         let root = String::from_utf8_lossy(&output.stdout)
             .trim_end()
@@ -103,10 +110,11 @@ impl Repository {
     }
 
     /// Runs a command of jj that has to succeed. The first one records the
-    /// working copy on the side, as for `ard diff`.
+    /// working copy on the side, as for `ard diff`, unless it is to be ignored.
     pub fn jj(&self, args: &[impl AsRef<OsStr>]) -> Result<Vec<u8>, Error> {
         let mut all: Vec<OsString> = vec!["--no-pager".into(), "--color=never".into()];
         all.push(match &*self.operation.borrow() {
+            _ if self.ignores_working_copy => AS_RECORDED.into(),
             Some(operation) => format!("--at-operation={operation}").into(),
             None => ON_THE_SIDE.into(),
         });
@@ -114,7 +122,7 @@ impl Repository {
         let output = call_with("jj", &all, &self.root, &[])?.checked("jj");
         let output = output.map_err(|failed| explained(failed.into()))?;
         let mut operation = self.operation.borrow_mut();
-        if operation.is_none() {
+        if operation.is_none() && !self.ignores_working_copy {
             *operation = operation_in(&output.stderr);
         }
         Ok(output.stdout)
@@ -141,6 +149,48 @@ impl Repository {
             })
         });
         Ok(commits.collect())
+    }
+
+    /// Marks the commits that exist only on the side. If files have changed, jj
+    /// makes another commit of the working copy each time it looks, so the name
+    /// of this one is of no use to anybody.
+    pub fn mark_unrecorded<'a>(
+        &self,
+        commits: impl Iterator<Item = &'a mut Commit>,
+    ) -> Result<(), Error> {
+        let mut commits: Vec<&mut Commit> = commits.collect();
+        let is_on_the_side = self.operation.borrow().is_some();
+        // jj 0.41 does not tell that it recorded something.
+        let may_be = is_on_the_side || commits.iter().any(|commit| commit.name == "@");
+        if self.ignores_working_copy || !may_be {
+            return Ok(());
+        }
+        for group in commits.chunks_mut(400) {
+            let ids: Vec<String> = group
+                .iter()
+                .map(|commit| format!("present({})", commit.commit))
+                .collect();
+            let revset = ids.join("|");
+            let template = "commit_id ++ \"\\n\"";
+            let args = [
+                "--no-pager",
+                "--color=never",
+                AS_RECORDED,
+                "log",
+                "--no-graph",
+                "-r",
+                &revset,
+                "-T",
+                template,
+            ];
+            let output = call_with("jj", &args, &self.root, &[])?.checked("jj")?;
+            let output = String::from_utf8_lossy(&output.stdout);
+            let recorded: HashSet<&str> = output.lines().collect();
+            for commit in group {
+                commit.recorded = recorded.contains(commit.commit.as_str());
+            }
+        }
+        Ok(())
     }
 
     /// The one commit that a revset stands for.

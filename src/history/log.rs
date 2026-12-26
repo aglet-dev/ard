@@ -12,7 +12,7 @@ use super::{Commit, FileChange, OLDER};
 use crate::budget::{Budget, elide_middle};
 use crate::config::{Config, Overrides};
 use crate::content::Content;
-use crate::diff::jj::fileset;
+use crate::diff::jj::{STALE, fileset};
 use crate::diff::vcs::{failure, file_and_name, path_from_bytes, usage};
 use crate::model::{Envelope, Error};
 use crate::reader::{GAP, header_path, on_one_line, plural, truncation_note};
@@ -40,6 +40,8 @@ pub struct Query {
     pub line: Option<usize>,
     /// Print whole messages and authors.
     pub full: bool,
+    /// In jj, take the working copy as it was last recorded.
+    pub ignore_working_copy: bool,
     pub limit: Option<usize>,
     /// Commits to pass over.
     pub skip: usize,
@@ -104,6 +106,16 @@ struct Resolved {
 }
 
 pub fn log(query: &Query, config: &Config) -> Result<Log, NotFound> {
+    list(query, config).map_err(|mut failed| {
+        if failed.error.message == STALE {
+            failed.error.message +=
+                "; or list what jj knows without that, with --ignore-working-copy";
+        }
+        failed
+    })
+}
+
+fn list(query: &Query, config: &Config) -> Result<Log, NotFound> {
     let resolved = resolve(query)?;
     let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
     let command = resolved.command(query);
@@ -146,6 +158,10 @@ pub fn log(query: &Query, config: &Config) -> Result<Log, NotFound> {
         .filter(|change| Some(&change.path) != target.as_ref())
         .map(|change| resolved.shown(&change.path));
     let mut page = Page::new(query.full, config);
+    if resolved.vcs == "jj" {
+        let listed = commits.iter_mut().map(|(commit, _)| commit);
+        resolved.repository.mark_unrecorded(listed)?;
+    }
     let total = commits.len();
     let mut entries = Vec::new();
     for (commit, change) in commits {
@@ -181,7 +197,8 @@ pub fn log(query: &Query, config: &Config) -> Result<Log, NotFound> {
 }
 
 fn resolve(query: &Query) -> Result<Resolved, Error> {
-    let repository = Repository::here()?;
+    let mut repository = Repository::here()?;
+    repository.ignores_working_copy = query.ignore_working_copy;
     let mut args = &query.args[..];
     let mut is_default = true;
     if let Some(first) = args.first()
@@ -256,6 +273,9 @@ impl Resolved {
         let mut args: Vec<OsString> = vec!["ard".into(), "log".into()];
         if query.full {
             args.push("--full".into());
+        }
+        if query.ignore_working_copy && self.vcs == "jj" {
+            args.push("--ignore-working-copy".into());
         }
         if let Some(line) = query.line {
             args.extend(["--line".into(), line.to_string().into()]);
@@ -586,6 +606,7 @@ impl Page {
                 false => " | older ones are not in this shallow clone".to_owned(),
             };
         }
+        note += commit.unrecorded_note();
         let mut truncated_chars = 0;
         let mut message = None;
         if self.full {

@@ -20,8 +20,13 @@ commands: `ard diff 1a2b3c4^ 1a2b3c4` shows what a commit changed, and
 - Above `renamed from`, use the new name of the file, and the old one below.
 - A file that was deleted has a log, too, which shows the commit it went in.
 - In jj, use `-r` for revisions, as in `jj log`. In a repository of both, git answers unless
-  `-r` is given.
-- Changes that are not committed do not appear. `ard diff` shows them.
+  `-r` is given. Each line then has the change and the commit, as in
+  `qpvuntsm 1a2b3c4d5e6f 2026-01-31 Add a thing`, and `@` for the change of the working copy.
+  A change that stands for several commits is left out, and `not recorded yet` takes the place
+  of the commit where files have changed since jj last looked.
+- No file, no operation and no commit of jj is changed by this. `--ignore-working-copy`, as in
+  `jj log`, does not even look at the files, and also works where jj asks for `jj status` first.
+- In git, changes that are not committed do not appear. `ard diff` shows them.
 - The addresses of authors are never printed.
 
 ## Arguments and options
