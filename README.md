@@ -9,14 +9,25 @@ they are not implemented and exit with code 2.
 
 ## Installing
 
-**Only Macs with Apple silicon are tested and get packages for now.** On such a Mac:
+`ard` runs on macOS and Linux. Every change is tested on these systems, and each has
+its package in the [releases](https://github.com/aglet-dev/ard/releases):
+
+| System | `target` |
+| :-- | :-- |
+| macOS, Apple silicon | `aarch64-apple-darwin` |
+| Linux, x86_64 | `x86_64-unknown-linux-musl` |
+| Linux, arm64 | `aarch64-unknown-linux-musl` |
+
+The programs for Linux run on every distribution. **Their packages begin with the first
+version after 0.9.0.** Until it is out, build `ard` from source on Linux, as shown below.
 
 ```sh
 version=0.9.0
-target=aarch64-apple-darwin
+target=aarch64-apple-darwin   # or the one for your Linux
 url=https://github.com/aglet-dev/ard/releases/download/v$version
 curl -fLO "$url/ard-$version-$target.tar.gz"
 curl -fLO "$url/SHA256SUMS"
+# On Linux: sha256sum instead of shasum -a 256
 grep "$target.tar.gz" SHA256SUMS | shasum -a 256 -c -
 tar -xzf "ard-$version-$target.tar.gz"
 mkdir -p ~/.local/bin
@@ -27,19 +38,19 @@ The package holds one program that needs nothing else. To update, do the same ag
 `~/.local/bin/ard` is written out on purpose: with the [shims](#shims) active,
 `command -v ard` names a link among them, and not the program.
 
-For other systems, there are two ways:
+To build it from source, you need a current Rust and a C compiler:
 
-- **[Version 0.7.0](https://github.com/aglet-dev/ard/releases/tag/v0.7.0)** is the last one
-  with packages for Linux, Windows and Intel Macs. Its README shows how to install them.
-- **Build it from source**, with a current Rust and a C compiler. The code for these
-  systems is still there, but newer versions are not tested on them:
+```sh
+git clone --depth 1 --branch v0.9.0 https://github.com/aglet-dev/ard
+cargo install --locked --path ard
+```
 
-  ```sh
-  git clone --depth 1 --branch v0.9.0 https://github.com/aglet-dev/ard
-  cargo install --locked --path ard
-  ```
+`cargo install --git` cannot read this repository, as its commits have SHA-256 names.
 
-  `cargo install --git` cannot read this repository, as its commits have SHA-256 names.
+**Windows and Intel Macs are not supported.** The code for them is still there and can be
+built from source, but newer versions are not tested on them.
+[Version 0.7.0](https://github.com/aglet-dev/ard/releases/tag/v0.7.0) is the last one with
+packages for them. Its README shows how to install these.
 
 `~/.local/bin` has to be on `PATH`; if `ard --version` is not found, add
 `export PATH="$HOME/.local/bin:$PATH"` to the startup file of your shell. Then
@@ -1048,5 +1059,5 @@ cargo test --locked
 cargo test --release --locked --test performance -- --ignored --nocapture --test-threads=1
 ```
 
-Some tests of `ard diff` need jj, and are left out with a message where it is
-missing.
+Tests with repositories of jj need jj, and are left out with a message where it is
+missing. The shims are also tested in zsh if it is there. CI has both on every system.
