@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 
 use super::patch::{self, FilePatch};
-use super::vcs::{Change, Failure, Status, call, failure, in_calls, path_from_bytes, run};
+use super::vcs::{Change, Failure, Root, Status, call, failure, in_calls, path_from_bytes, run};
 use crate::model::Error;
 
 /// Git takes a file with a NUL byte this early as binary.
@@ -34,7 +34,7 @@ pub const SETTINGS: [&str; 8] = [
 ];
 
 pub struct Git {
-    root: PathBuf,
+    root: Root,
     /// What `git diff` is asked to compare.
     revisions: Vec<OsString>,
     /// Files that are not tracked yet belong to the change.
@@ -42,9 +42,9 @@ pub struct Git {
 }
 
 impl Git {
-    pub fn new(root: &Path, revisions: Vec<OsString>, to_working_tree: bool) -> Self {
+    pub fn new(root: &Root, revisions: Vec<OsString>, to_working_tree: bool) -> Self {
         Self {
-            root: root.to_owned(),
+            root: root.clone(),
             revisions,
             to_working_tree,
         }

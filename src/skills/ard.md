@@ -33,6 +33,10 @@ ard read out.log --log            # the same for a saved log
 in git: `ard read HEAD~3:src/a.rs`. `ard FILE` is short for `ard read FILE`; a command name
 wins over a file of that name, which is read with `ard ./NAME`.
 
+To read another repository or worktree, `bind` it to a name once: `ard bind web ../web`.
+Then `ard @web diff` works there, and so does `ard read @web/src/a.rs`. `unbind` takes the
+name away. Whole paths work everywhere, too.
+
 `shims`, `exec` and `env` are for whoever starts an agent: they let `cat`, `sed`, `head`,
 `tail` and `grep` answer like `ard`.
 

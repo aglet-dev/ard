@@ -27,6 +27,8 @@ commands: `ard diff 1a2b3c4^ 1a2b3c4` shows what a commit changed, and
 - No file, no operation and no commit of jj is changed by this. `--ignore-working-copy`, as in
   `jj log`, does not even look at the files, and also works where jj asks for `jj status` first.
 - In git, changes that are not committed do not appear. `ard diff` shows them.
+- A file or directory of another repository, given by its path or as `@NAME`, has the log of
+  that one: `ard log ../web/src/a.rs`.
 - The addresses of authors are never printed.
 
 ## Arguments and options

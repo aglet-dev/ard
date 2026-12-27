@@ -11,10 +11,11 @@ use std::path::Path;
 use std::process::Command;
 
 use common::repo::Repo;
-use common::{ard, isolate, json_error, text};
+use common::{ard, directory, isolate, json_error, text};
 
-const COMMANDS: [&str; 10] = [
-    "read", "outline", "symbol", "search", "diff", "log", "blame", "shims", "exec", "env",
+const COMMANDS: [&str; 12] = [
+    "read", "outline", "symbol", "search", "diff", "log", "blame", "bind", "unbind", "shims",
+    "exec", "env",
 ];
 
 fn printed(args: &[&str]) -> String {
@@ -184,7 +185,7 @@ fn examples(skill: &str) -> Vec<&str> {
 
 /// A project that has everything the examples speak of.
 fn project() -> Repo {
-    let repo = Repo::git("skills");
+    let repo = Repo::git("skills/project");
     let source = |detail: &str| {
         let mut code = format!(
             "/// Opens a file.\npub fn open_file(name: &str) -> Reader {{\n    {detail}\n    \
@@ -272,6 +273,17 @@ fn every_example_works() {
     path.splice(0..0, [repo.root.join("bin"), program.to_owned()]);
     let path = std::env::join_paths(path).unwrap();
     let shell = shell::bash();
+    // Another repository, and a session with names for directories.
+    let web = Repo::git("skills/web");
+    web.write("src/a.rs", "fn open_file() {}\n".repeat(50));
+    web.run("git", &["add", "."]);
+    web.run("git", &["commit", "--quiet", "-m", "Start"]);
+    web.run(
+        "git",
+        &["commit", "--quiet", "--allow-empty", "-m", "Go on"],
+    );
+    web.write("src/a.rs", "fn open_file() {}\n".repeat(51));
+    let folder = directory("skills_session");
     let mut count = 0;
     for (name, skill) in skills() {
         let examples = examples(&skill);
@@ -289,6 +301,9 @@ fn every_example_works() {
             command.env("HOME", &repo.root);
             command.env("USERPROFILE", &repo.root);
             command.env("COMMAND", "cat ci.yml");
+            for name in ["TMPDIR", "TMP", "TEMP"] {
+                command.env(name, &folder);
+            }
             let output = command.output().unwrap();
             let errors = String::from_utf8_lossy(&output.stderr);
             assert_eq!(errors, "", "{name}: {example}");

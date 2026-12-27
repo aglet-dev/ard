@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 use super::repository::{JjCommit, Repository};
 use crate::diff::jj::fileset;
-use crate::diff::vcs::{failure, normalized, usage};
+use crate::diff::vcs::{Found, failure, normalized, usage};
 use crate::model::{Error, ErrorCode};
 use crate::reader::on_one_line;
 use crate::resume::{command_line, operand};
@@ -64,7 +64,7 @@ impl Version {
 }
 
 /// Dates such as `HEAD@{2024-01-31 10:00}` have a colon, too.
-fn colon_after_revision(bytes: &[u8]) -> Option<usize> {
+pub(crate) fn colon_after_revision(bytes: &[u8]) -> Option<usize> {
     let mut depth = 0;
     bytes.iter().position(|byte| {
         match byte {
@@ -93,7 +93,7 @@ pub(crate) struct Located {
 /// version of a file. `missing` says that there is no file of that name.
 pub(crate) fn read(path: &Path, missing: &Error) -> Option<Result<Vec<u8>, Error>> {
     let version = Version::parse(path.as_os_str())?;
-    let repository = Repository::here().ok()?;
+    let repository = Repository::new(Found::holding_version(&version.file).ok()?);
     let located = locate(&version, &repository, Some(missing));
     Some(located.map(|located| located.bytes))
 }
@@ -328,8 +328,15 @@ pub(crate) fn conflicted(
 }
 
 fn why_missing(repository: &Repository, revision: &OsStr, shown: &str, path: &Path) -> String {
+    let instead = |dir: &Path, version: &Version| {
+        let dir = repository.places.shown(dir).into();
+        let version = version.to_path().into();
+        let args = ["ard".into(), "-C".into(), dir, "read".into(), version];
+        let command = command_line(&args);
+        command.map_or(String::new(), |command| format!("; to read it: {command}"))
+    };
     if let Some((submodule, commit)) = submodule(repository, revision, path) {
-        let dir = repository.places.relative(&submodule);
+        let dir = repository.places.shown(&submodule);
         let dir = dir.display();
         let Ok(inside) = path.strip_prefix(&submodule) else {
             return format!("'{dir}' is a submodule");
@@ -337,12 +344,28 @@ fn why_missing(repository: &Repository, revision: &OsStr, shown: &str, path: &Pa
         if inside.as_os_str().is_empty() {
             return format!("it is a submodule, at commit {commit}");
         }
-        return format!(
-            "'{dir}' is a submodule; in that directory, read '{commit}:{}'",
-            inside.display()
-        );
+        let version = Version {
+            revision: commit.into(),
+            file: inside.into(),
+        };
+        return format!("'{dir}' is a submodule{}", instead(&submodule, &version));
     }
-    let file = operand(&from_here(repository, path));
+    let on_disk = repository.places.on_disk(path);
+    if let Some(dir) = on_disk.ancestors().skip(1).find(|dir| dir.is_dir())
+        && let Some(other) = Found::on_disk(dir)
+        && let Ok(top) = other.root.strip_prefix(&*repository.root)
+        && let Ok(inside) = path.strip_prefix(top)
+        && !top.as_os_str().is_empty()
+    {
+        let version = Version {
+            revision: revision.into(),
+            file: inside.into(),
+        };
+        let dir = repository.places.shown(top);
+        let hint = instead(top, &version);
+        return format!("'{}' is a repository of its own{hint}", dir.display());
+    }
+    let file = operand(&repository.places.shown(path));
     let command = command_line(&["ard".into(), "log".into(), file]);
     let hint = command.map_or(String::new(), |command| {
         format!("; '{command}' shows whether it was renamed or deleted")
@@ -368,13 +391,13 @@ fn submodule(repository: &Repository, revision: &OsStr, path: &Path) -> Option<(
 
 /// The path from the current directory, marked as such as git wants it.
 pub(crate) fn from_here(repository: &Repository, path: &Path) -> PathBuf {
-    let relative = repository.places.relative(path);
+    let relative = repository.places.shown(path);
     let is_at_root = repository
         .places
-        .relative(Path::new(""))
+        .shown(Path::new(""))
         .as_os_str()
         .is_empty();
-    if is_at_root || relative.starts_with("..") {
+    if is_at_root || relative.is_absolute() || relative.starts_with("..") {
         relative
     } else {
         let mut marked = OsString::from("./");
@@ -396,7 +419,7 @@ pub(crate) fn to_git(path: &Path) -> Vec<u8> {
 /// The name of a file in a revision, given on its own as with `-r`. For the
 /// working copy of jj that is the file itself.
 pub fn at(revision: &str, file: &Path) -> Result<PathBuf, Error> {
-    let repository = Repository::here()?;
+    let repository = Repository::new(Found::holding_version(file)?);
     let from_root = repository.places.rooted(file)?;
     let file = from_here(&repository, &from_root);
     let version = |revision: OsString| Version {
@@ -406,7 +429,7 @@ pub fn at(revision: &str, file: &Path) -> Result<PathBuf, Error> {
     if repository.has_jj {
         let commit = repository.jj_commit(revision)?;
         if commit.is_working_copy() {
-            return Ok(repository.places.relative(&from_root));
+            return Ok(repository.places.shown(&from_root));
         }
         // git knows only the commit, and jj has a shorter name.
         let name = if repository.has_git {

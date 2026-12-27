@@ -13,7 +13,7 @@ use crate::budget::{Budget, elide_middle};
 use crate::config::{Config, Overrides};
 use crate::content::Content;
 use crate::diff::jj::{STALE, fileset};
-use crate::diff::vcs::{failure, file_and_name, path_from_bytes, usage};
+use crate::diff::vcs::{Found, failure, file_and_name, path_from_bytes, usage};
 use crate::model::{Envelope, Error};
 use crate::reader::{GAP, header_path, on_one_line, plural, truncation_note};
 use crate::resume::{command_line, json_args, operand, push_limits};
@@ -107,7 +107,7 @@ struct Resolved {
 
 pub fn log(query: &Query, config: &Config) -> Result<Log, NotFound> {
     list(query, config).map_err(|mut failed| {
-        if failed.error.message == STALE {
+        if failed.error.message.starts_with(STALE) {
             failed.error.message +=
                 "; or list what jj knows without that, with --ignore-working-copy";
         }
@@ -197,7 +197,7 @@ fn list(query: &Query, config: &Config) -> Result<Log, NotFound> {
 }
 
 fn resolve(query: &Query) -> Result<Resolved, Error> {
-    let mut repository = Repository::here()?;
+    let mut repository = Repository::new(Found::for_args(&query.args, &query.operands)?);
     repository.ignores_working_copy = query.ignore_working_copy;
     let mut args = &query.args[..];
     let mut is_default = true;
@@ -206,13 +206,13 @@ fn resolve(query: &Query) -> Result<Resolved, Error> {
         && let Some(version) = Version::parse(first)
         && !version.revision.is_empty()
     {
-        let option = if repository.has_git { "" } else { "-r " };
+        let mut command: Vec<OsString> = vec!["ard".into(), "log".into()];
+        command.extend((!repository.has_git).then(|| "-r".into()));
+        command.extend([version.revision, version.file.into()]);
         return Err(usage(format!(
-            "'{}' is one version of a file; for the commits up to it, write \
-             'ard log {option}{} {}'",
+            "'{}' is one version of a file; for the commits up to it, write '{}'",
             first.display(),
-            version.revision.display(),
-            version.file.display()
+            command_line(&command).unwrap_or_default()
         )));
     }
     let (vcs, revisions) = match &query.revisions {
@@ -233,10 +233,12 @@ fn resolve(query: &Query) -> Result<Resolved, Error> {
                 && !repository.git_objects(first)?.is_empty()
             {
                 if repository.places.is_on_disk(first) {
+                    let command = ["ard".into(), "log".into(), "--".into(), first.clone()];
                     return Err(usage(format!(
-                        "'{0}' is both a revision and a file; for the file, use 'ard log -- {0}'; \
-                         for the revision, name it in full, such as 'refs/heads/{0}'",
-                        first.display()
+                        "'{0}' is both a revision and a file; for the file, use '{1}'; for the \
+                         revision, name it in full, such as 'refs/heads/{0}'",
+                        first.display(),
+                        command_line(&command).unwrap_or_default()
                     )));
                 }
                 is_default = false;
@@ -304,7 +306,7 @@ impl Resolved {
     }
 
     fn shown(&self, path: &Path) -> String {
-        let path = self.repository.places.relative(path);
+        let path = self.repository.places.shown(path);
         path.to_string_lossy().into_owned()
     }
 
@@ -523,12 +525,6 @@ impl Resolved {
     /// Whether an empty list is an answer, or the path a mistake.
     fn check_exists(&self, path: &Path) -> Result<(), Error> {
         let given = self.shown(path);
-        if let Some(inner) = self.repository.is_elsewhere(path) {
-            return Err(failure(format!(
-                "'{given}' is in another repository, such as a submodule; run 'ard log' in '{}'",
-                self.shown(&inner)
-            )));
-        }
         let on_disk = self.repository.places.on_disk(path);
         if on_disk.symlink_metadata().is_ok() {
             return Ok(());

@@ -478,19 +478,18 @@ fn submodules_have_a_history_of_their_own() {
     let message = repo.error(&["read", "HEAD:sub/a.txt"], 2);
     assert!(
         message.contains(&format!(
-            "'sub' is a submodule; in that directory, read '{commit}"
+            "'sub' is a submodule; to read it: ard -C sub read {commit}"
         )),
         "{message}"
     );
-    assert!(message.ends_with(":a.txt'\n"), "{message}");
+    assert!(message.ends_with(":a.txt\n"), "{message}");
     assert!(
         repo.error(&["read", "HEAD:sub"], 2)
             .contains("it is a submodule, at commit ")
     );
     for command in ["log", "blame"] {
-        let message = repo.error(&[command, "sub/a.txt"], 2);
-        let expected = format!("such as a submodule; run 'ard {command}' in 'sub'\n");
-        assert!(message.ends_with(&expected), "{message}");
+        let output = repo.ard(&[command, "sub/a.txt"]);
+        assert!(output.contains(" 2024-01-01 Inside"), "{output}");
     }
     assert_eq!(subjects(&repo.json(&["log", "sub"])), ["Add the submodule"]);
     let log = repo.ard_in("sub", &["log", "a.txt"]);

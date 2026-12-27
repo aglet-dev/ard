@@ -4,7 +4,7 @@ Agent Read: a command-line tool that lets AI agents read code within a fixed
 character budget.
 
 **Status: early release.** `ard read`, `outline`, `symbol`, `search`, `diff`, `log`,
-`blame`, `skills` and the shims work. `batch` and `mcp` are planned: they report that
+`blame`, `bind`, `skills` and the shims work. `batch` and `mcp` are planned: they report that
 they are not implemented and exit with code 2.
 
 ## Installing
@@ -926,8 +926,48 @@ v0.5.0:src/budget.rs:100-112 of 323 | method Budget::admit
   `diff.external` or `log.showSignature` have no effect. What `ard diff` says about jj
   holds here as well.
 - Files with a conflict that jj has recorded are printed with its markers, and cannot
-  be blamed. Files in a submodule have a history of their own: run `ard` in there. In a
-  partial clone, git fetches what is missing.
+  be blamed. In a partial clone, git fetches what is missing.
+
+## Other repositories
+
+An agent that works in one repository often has to read another one, or another
+worktree. Three ways lead there, and none changes the directory for the next command:
+
+```console
+$ ard log ../web/src/a.rs                  # by a path
+$ ard -C ../web diff                       # in another directory, as in git
+$ ard bind web ../web                      # by a name
+bound @web /home/me/code/web
+$ ard @web diff                            # the same as with -C
+$ ard read @web/src/a.rs:10-40 src/a.rs    # as part of a path
+$ ard read HEAD~1:@web/src/a.rs
+```
+
+- **A path is enough.** `diff`, `log`, `blame` and `REVISION:FILE` ask the repository that
+  holds the file or directory, whether the path is whole or relative, and whether the file
+  still exists. Revisions are those of that repository. Several files of one command can be
+  from several repositories.
+- **`-C DIR` comes before the command.** All paths then start in DIR, those that are printed,
+  too. The commands behind `next:` have the option as well, so they can be run as they stand.
+  After `ard search`, `-C N` is still the number of lines around a match.
+- **`ard bind NAME DIR`** gives a directory a name. `ard @NAME COMMAND` is short for
+  `ard -C DIR COMMAND`, and `@NAME/src/a.rs` stands for the whole path, which is also what is
+  printed. `ard bind` lists the names, and `ard unbind NAME` takes one away.
+- **Names belong to a session**, so agents that work at the same time do not get in each
+  other's way: `ASH_SESSION` if that is set, else the session of Claude Code, else the
+  worktree in which `ard` is called. In one session, a name that is taken is not given to
+  another directory without `--force`.
+- **[`ash`](https://github.com/aglet-dev/ash) has the same names.** If it is installed, it
+  keeps them: what `ash bind` has bound works in `ard`, and the other way round. Without it,
+  they are in a small file for each session, in the folder for temporary files, and are
+  forgotten after 30 days without use.
+- A name is only taken for one in the place of a path: `ard search @web` looks for that
+  text. If there is a file called `@web`, too, `ard` asks for `./@web`.
+- A worktree, a submodule or any other repository inside of this one is found by its files,
+  too. Only the submodule itself, as in `ard log sub`, belongs to the outer repository, and
+  so does a relative path in a revision, `HEAD:sub/a.rs`, as in git.
+- In a hook, git sets variables such as `GIT_DIR`. They hold for the repository of the hook,
+  and not for others that are named in one of these ways.
 
 ## Shims
 

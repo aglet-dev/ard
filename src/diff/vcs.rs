@@ -2,6 +2,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
+use std::ops::Deref;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -136,10 +137,7 @@ impl Resolved {
 
 impl Request {
     pub fn resolve(&self) -> Result<Resolved, Error> {
-        let cwd = std::env::current_dir()
-            .map_err(|error| failure(format!("cannot tell the current directory: {error}")))?;
-        let found = Found::above(&cwd)?;
-        let places = Places::new(&found.root, &cwd);
+        let (found, places) = Found::for_args(&self.args, &self.operands)?;
         let has_jj_options = self.revisions.is_some() || self.from.is_some() || self.to.is_some();
         if has_jj_options {
             if !found.has_jj {
@@ -353,53 +351,239 @@ pub fn failure(message: impl Into<String>) -> Error {
     Error::new(ErrorCode::Io, message)
 }
 
-/// The closest directory above that belongs to a repository.
+/// The top directory of a repository, where git and jj are run.
+#[derive(Debug, Clone)]
+pub struct Root {
+    dir: PathBuf,
+    /// Variables such as `GIT_DIR` are about another repository.
+    ignores_variables: bool,
+}
+
+impl Deref for Root {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.dir
+    }
+}
+
+/// Tie git to a repository, whatever directory it runs in, as in a hook.
+pub const GIT_VARIABLES: [&str; 10] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_GRAFT_FILE",
+];
+
+/// A repository.
 pub struct Found {
-    pub root: PathBuf,
+    pub root: Root,
     pub has_git: bool,
     pub has_jj: bool,
 }
 
 impl Found {
-    pub fn above(cwd: &Path) -> Result<Self, Error> {
+    /// The one that the current directory belongs to.
+    pub fn here() -> Result<(Self, Places), Error> {
+        let cwd = current_dir()?;
+        let found = Self::above(&cwd)?;
+        let places = Places::new(&found.root, &cwd);
+        Ok((found, places))
+    }
+
+    /// The one that a file or directory belongs to, which need not exist any
+    /// more: not always that of the current directory, which can also have
+    /// others inside.
+    pub fn holding(given: &Path) -> Result<(Self, Places), Error> {
+        let cwd = current_dir()?;
+        let whole = normalized(&cwd.join(given));
+        let here = Self::above(&cwd);
+        let there = Self::around(&whole);
+        // With variables of git, the files can be anywhere.
+        let is_inside = |here: &Self| whole.starts_with(&*here.root);
+        if let Ok(here) = here
+            && there.as_ref().map_or_else(
+                || is_inside(&here),
+                |(there, _)| here.is_same(there) || here.has_submodule(&whole, there),
+            )
+        {
+            let places = Places::new(&here.root, &cwd);
+            return Ok((here, places));
+        }
+        let (found, is_as_given) = there.ok_or_else(|| in_no_repository(given))?;
+        let form = match given.is_absolute() || !is_as_given {
+            true => Form::Whole,
+            false => Form::FromCwd,
+        };
+        let places = Places {
+            form,
+            ..Places::new(&found.root, &cwd)
+        };
+        Ok((found, places))
+    }
+
+    /// The one that is meant by `REVISION:FILE`. As in git, a relative path is
+    /// one of the current repository, also if there is another inside of it.
+    pub fn holding_version(file: &Path) -> Result<(Self, Places), Error> {
+        if !file.is_absolute()
+            && let Ok((found, places)) = Self::here()
+            && places.rooted(file).is_ok()
+        {
+            return Ok((found, places));
+        }
+        Self::holding(file)
+    }
+
+    /// The one that arguments are about: revisions, then a file and a name.
+    pub fn for_args(args: &[OsString], operands: &[OsString]) -> Result<(Self, Places), Error> {
+        let all = || operands.iter().chain(args).map(Path::new);
+        let is_path = |arg: &&Path| {
+            let first = arg.components().next();
+            !matches!(first, None | Some(Component::Normal(_))) || arg.symlink_metadata().is_ok()
+        };
+        // A file that is gone. A branch can have a slash, too, but seldom one
+        // after the name of a directory.
+        let may_be_path = |arg: &&Path| {
+            let dir = arg.parent();
+            dir.is_some_and(|dir| !dir.as_os_str().is_empty() && dir.is_dir())
+        };
+        match all().find(is_path).or_else(|| all().find(may_be_path)) {
+            Some(path) => Self::holding(path),
+            None => Self::here(),
+        }
+    }
+
+    fn above(cwd: &Path) -> Result<Self, Error> {
         if std::env::var_os("GIT_DIR").is_some() {
             // As in a hook. Git knows what the variable stands for.
-            let root = run("git", &["rev-parse", "--show-toplevel"], cwd)?;
+            let dir = Root {
+                dir: cwd.to_owned(),
+                ignores_variables: false,
+            };
+            let root = run("git", &["rev-parse", "--show-toplevel"], &dir)?;
             return Ok(Self {
-                root: path_from_bytes(root.stdout.trim_ascii_end()),
+                root: Root {
+                    dir: path_from_bytes(root.stdout.trim_ascii_end()),
+                    ..dir
+                },
                 has_git: true,
                 has_jj: false,
             });
         }
-        let found = cwd.ancestors().find_map(|dir| {
+        let found = Self::on_disk(cwd).ok_or_else(|| in_no_repository(cwd))?;
+        Ok(Self {
+            root: Root {
+                ignores_variables: false,
+                ..found.root
+            },
+            ..found
+        })
+    }
+
+    /// The closest directory from this one upwards that is a repository.
+    pub fn on_disk(dir: &Path) -> Option<Self> {
+        dir.ancestors().find_map(|dir| {
             let has_git = dir.join(".git").exists();
             let has_jj = dir.join(".jj").is_dir();
             (has_git || has_jj).then(|| Self {
-                root: dir.to_owned(),
+                root: Root {
+                    dir: dir.to_owned(),
+                    ignores_variables: true,
+                },
                 has_git,
                 has_jj,
             })
-        });
-        found.ok_or_else(|| {
-            failure(format!(
-                "'{}' is not in a git or jj repository",
-                cwd.display()
-            ))
         })
     }
+
+    /// The one around a path, and whether the path leads there by its names
+    /// alone, without symbolic links.
+    fn around(whole: &Path) -> Option<(Self, bool)> {
+        let is_link = whole.is_symlink();
+        let start = if whole.is_dir() && !is_link {
+            whole
+        } else {
+            whole.parent()?
+        };
+        let dir = start.ancestors().find(|dir| dir.is_dir())?;
+        let real = |path: &Path| path.canonicalize().ok();
+        let by_name = Self::on_disk(dir);
+        let by_link = real(dir).and_then(|dir| Self::on_disk(&dir));
+        match (by_name, by_link) {
+            (Some(one), Some(other)) if one.is_same(&other) => Some((one, true)),
+            (_, Some(other)) => Some((other, false)),
+            // A link in a repository is a file there, and any other one is only
+            // another name.
+            (_, None) if is_link => Some((Self::on_disk(&real(whole)?)?, false)),
+            (one, None) => Some((one?, true)),
+        }
+    }
+
+    fn is_same(&self, other: &Self) -> bool {
+        let real = |found: &Self| found.root.canonicalize().ok();
+        self.root.dir == other.root.dir || real(self).is_some_and(|dir| Some(dir) == real(other))
+    }
+
+    /// Whether `whole` is the top of a submodule, which is something like a file
+    /// to the repository that has it.
+    fn has_submodule(&self, whole: &Path, submodule: &Self) -> bool {
+        let places = Places::new(&self.root, &self.root);
+        let is_top = whole.canonicalize().ok() == submodule.root.canonicalize().ok();
+        let Some(path) = places.rooted(whole).ok().filter(|_| is_top) else {
+            return false;
+        };
+        let args = [OsStr::new("ls-files"), "--stage".as_ref(), "--".as_ref()];
+        let args = [&args[..], &[path.as_os_str()]].concat();
+        let listed = self.has_git.then(|| run("git", &args, &self.root).ok());
+        listed.flatten().is_some_and(|output| {
+            let entry = output.stdout;
+            entry.starts_with(b"160000 ")
+        })
+    }
+}
+
+fn current_dir() -> Result<PathBuf, Error> {
+    std::env::current_dir()
+        .map_err(|error| failure(format!("cannot tell the current directory: {error}")))
+}
+
+fn in_no_repository(path: &Path) -> Error {
+    failure(format!(
+        "'{}' is not in a git or jj repository",
+        path.display()
+    ))
+}
+
+/// How to write the path of a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// From the current directory, which is in the same repository.
+    Inside,
+    /// From the current directory, although that is elsewhere.
+    FromCwd,
+    /// From the root of the file system.
+    Whole,
 }
 
 /// Turns paths as they are given into paths from the root, and back.
 pub struct Places {
     root: PathBuf,
     cwd: PathBuf,
+    form: Form,
 }
 
 impl Places {
-    pub fn new(root: &Path, cwd: &Path) -> Self {
+    fn new(root: &Path, cwd: &Path) -> Self {
         Self {
             root: root.to_owned(),
             cwd: cwd.to_owned(),
+            form: Form::Inside,
         }
     }
 
@@ -420,10 +604,11 @@ impl Places {
         let below = |path: &Path, root: &Path| path.strip_prefix(root).map(Path::to_owned).ok();
         let found = below(&whole, &self.root).or_else(|| {
             // Another name for the same directory, through a symbolic link.
+            let root = self.root.canonicalize().ok()?;
             let existing = whole.ancestors().skip(1).find(|dir| dir.exists())?;
             let rest = whole.strip_prefix(existing).ok()?;
             let real = existing.canonicalize().ok()?.join(rest);
-            below(&real, &self.root.canonicalize().ok()?)
+            below(&real, &root).or_else(|| below(&whole.canonicalize().ok()?, &root))
         });
         found.ok_or_else(|| {
             failure(format!(
@@ -434,9 +619,22 @@ impl Places {
         })
     }
 
-    /// The path from the current directory, which every command here takes.
-    pub fn relative(&self, path: &Path) -> PathBuf {
-        let base = self.cwd.strip_prefix(&self.root).unwrap_or(Path::new(""));
+    /// The path that every command here takes: from the current directory,
+    /// unless the whole path of a file in another repository was given.
+    pub fn shown(&self, path: &Path) -> PathBuf {
+        let whole;
+        let (base, path) = match self.form {
+            Form::Inside => {
+                let base = self.cwd.strip_prefix(&self.root).unwrap_or(Path::new(""));
+                (base, path)
+            }
+            Form::FromCwd => {
+                whole = self.root.join(path);
+                (self.cwd.as_path(), whole.as_path())
+            }
+            // Without a slash at the end.
+            Form::Whole => return self.root.join(path).components().collect(),
+        };
         let shared = base
             .components()
             .zip(path.components())
@@ -494,7 +692,7 @@ pub struct Output {
 pub fn call(
     program: &'static str,
     args: &[impl AsRef<OsStr>],
-    dir: &Path,
+    dir: &Root,
 ) -> Result<Output, Failure> {
     call_with(program, args, dir, &[])
 }
@@ -503,11 +701,16 @@ pub fn call(
 pub fn call_with(
     program: &'static str,
     args: &[impl AsRef<OsStr>],
-    dir: &Path,
+    dir: &Root,
     input: &[u8],
 ) -> Result<Output, Failure> {
     let mut command = Command::new(program);
-    command.args(args).current_dir(dir);
+    command.args(args).current_dir(&dir.dir);
+    if dir.ignores_variables {
+        for name in GIT_VARIABLES {
+            command.env_remove(name);
+        }
+    }
     command.stdin(if input.is_empty() {
         Stdio::null()
     } else {
@@ -546,7 +749,7 @@ pub fn call_with(
 pub fn run(
     program: &'static str,
     args: &[impl AsRef<OsStr>],
-    dir: &Path,
+    dir: &Root,
 ) -> Result<Output, Failure> {
     call(program, args, dir)?.checked(program)
 }
@@ -619,7 +822,7 @@ mod tests {
             let path = places.rooted(Path::new(given)).unwrap();
             assert_eq!(path, Path::new(rooted), "{given}");
             if !given.starts_with("./") {
-                assert_eq!(places.relative(&path), Path::new(given));
+                assert_eq!(places.shown(&path), Path::new(given));
             }
         }
         let whole = root.join("a b");

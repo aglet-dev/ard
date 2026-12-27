@@ -26,6 +26,9 @@ one, each file gets one line with the functions and types that changed: `+` mark
   kept apart from the file with `--`, as in `ard diff -- docs`.
 - In jj, use `-r`, `--from` and `--to`, as in `jj diff`.
 - In a repository of both, either form works.
+- They are those of the repository that holds the file or directory. `ard diff ../web` shows
+  all changes in another one, and `@NAME` works, too. Only for a submodule itself, the outer
+  one answers; `ard -C DIR diff` goes inside.
 
 ## Output
 
