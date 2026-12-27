@@ -332,6 +332,23 @@ fn revisions_can_be_written_as_git_takes_them() {
 }
 
 #[test]
+fn a_place_in_an_old_version_can_have_a_column() {
+    let (repo, _) = four_commits("history_column");
+    let of = |args: &[&str]| repo.ard(args);
+    assert_eq!(
+        of(&["read", "HEAD~1:src/b.rs:4:5"]),
+        of(&["read", "HEAD~1:src/b.rs:4"])
+    );
+    let whole = of(&["symbol", "HEAD~1:src/b.rs:4:5"]);
+    assert!(whole.starts_with("HEAD~1:src/b.rs:"), "{whole}");
+    assert_eq!(of(&["symbol", "-r", "HEAD~1", "src/b.rs:4"]), whole);
+    // A file can be called by a number, and then only the last one is a line.
+    repo.write("20", "one\ntwo\n");
+    repo.commit(5, "Number");
+    assert_eq!(of(&["read", "HEAD:20:2"]), "HEAD:20:2 of 2\n2\ttwo\n");
+}
+
+#[test]
 #[cfg(unix)]
 fn a_file_with_a_colon_in_its_name_wins() {
     let repo = Repo::git("colon");

@@ -40,6 +40,7 @@ use crate::model::{Error, ErrorCode};
 use crate::reader::{binary, cannot_read, on_one_line, plural};
 use crate::resume::{command_line, operand};
 
+pub(crate) use enclosing::{Around, around};
 pub use enclosing::{Owner, Part};
 use files::Files;
 pub use files::{FileCount, FilesData, FilesResult, Listing};

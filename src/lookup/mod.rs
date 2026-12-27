@@ -3,6 +3,7 @@
 //! Only files that hold the words of a name are parsed. Among what they define,
 //! the rules for one file apply to all files together.
 
+pub mod lines;
 mod words;
 
 use std::borrow::Cow;
@@ -279,6 +280,8 @@ pub struct Answers {
     answers: Vec<(String, Answer)>,
     /// What the budget left out.
     rest: Vec<Place>,
+    /// There was only one thing to look for.
+    is_single: bool,
 }
 
 /// Looks up all names, then prints the symbols in this order until the budget
@@ -312,10 +315,18 @@ pub fn lookup(request: &Request, config: &Config) -> Result<Answers, Error> {
         }
         None => in_tree(request, config)?,
     };
+    read_all(request.names.iter().cloned().zip(picks), config)
+}
+
+/// Reads what was found for each name in this order until the budget is spent.
+fn read_all(
+    picks: impl Iterator<Item = (String, Result<Pick, Missing>)>,
+    config: &Config,
+) -> Result<Answers, Error> {
     let mut budget = Budget::new(config);
     let mut answers = Vec::new();
     let mut rest: Vec<Place> = Vec::new();
-    for (name, picked) in request.names.iter().zip(picks) {
+    for (name, picked) in picks {
         let answer = match picked {
             Err(missing) => Answer::Missing(Box::new(missing)),
             Ok(pick) if budget.is_exhausted() => {
@@ -340,9 +351,13 @@ pub fn lookup(request: &Request, config: &Config) -> Result<Answers, Error> {
                 }
             }
         };
-        answers.push((name.clone(), answer));
+        answers.push((name, answer));
     }
-    Ok(Answers { answers, rest })
+    Ok(Answers {
+        is_single: answers.len() == 1,
+        answers,
+        rest,
+    })
 }
 
 fn place_of(pick: &Pick) -> Place {
@@ -571,6 +586,7 @@ fn select(
         language: scan.language,
         unparsed: scan.unparsed.clone(),
         symbol: Position::of(symbol),
+        part: None,
         declarations: declarations
             .map(|(_, declared)| Lines {
                 start: declared.start,
@@ -777,7 +793,7 @@ impl Answers {
             Some(places::args(&self.rest, limits))
         };
         let mut answers = self.answers;
-        if answers.len() == 1 {
+        if self.is_single {
             return match answers.remove(0).1 {
                 Answer::Found(extract) => {
                     let path = extract.path().to_path_buf();

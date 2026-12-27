@@ -95,6 +95,8 @@ pub(crate) struct Pick {
     pub language: Language,
     pub unparsed: Unparsed,
     pub symbol: Position,
+    /// The lines to print, if they are not all of the symbol.
+    pub part: Option<Lines>,
     pub declarations: Vec<Lines>,
     pub elsewhere: Vec<Elsewhere>,
 }
@@ -285,6 +287,7 @@ pub(crate) fn pick(
             })
             .collect(),
         symbol: position,
+        part: None,
         elsewhere: Vec::new(),
     })
 }
@@ -303,9 +306,14 @@ impl Position {
 
 impl Pick {
     pub(crate) fn span(&self) -> Span {
-        Span {
+        let whole = Lines {
             start: self.symbol.start,
-            end: Some(self.symbol.end),
+            end: self.symbol.end,
+        };
+        let Lines { start, end } = self.part.unwrap_or(whole);
+        Span {
+            start,
+            end: Some(end),
         }
     }
 
@@ -573,7 +581,7 @@ impl Extract {
     fn header(&self) -> String {
         let (symbol, data) = (&self.pick.symbol, &self.reading.data);
         let name = elide_middle(&symbol.name, MAX_HEADER_NAME);
-        let of = if data.end < symbol.end {
+        let of = if symbol.start < data.start || data.end < symbol.end {
             format!(" of {}-{}", symbol.start, symbol.end)
         } else {
             String::new()

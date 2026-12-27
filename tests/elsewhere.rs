@@ -576,6 +576,29 @@ fn a_name_stands_for_its_directory() {
 }
 
 #[test]
+fn a_name_can_stand_before_a_line() {
+    let (here, _web) = (git("lines", "here"), git("lines", "web"));
+    let folder = directory("elsewhere_lines_session");
+    let caller = Caller::at(&here, &here.root)
+        .in_session(&folder, "lines")
+        .with("PATH", path_without_ash());
+    caller.ard(&["bind", "web", "../web"]);
+    for args in [
+        &["symbol", "@web/src/a.rs:2:5"][..],
+        &["symbol", "HEAD:@web/src/a.rs:2:5"],
+        &["@web", "symbol", "src/a.rs:2"],
+    ] {
+        let out = caller.ard(args);
+        assert!(out.contains(" | function of_web\n"), "{args:?}: {out}");
+    }
+    let both = caller.ard(&["symbol", "src/a.rs:2", "@web/src/a.rs:2:5"]);
+    let found = ["here", "web"].map(|name| both.find(&format!("| function of_{name}\n")));
+    assert!(found[0].is_some() && found[0] < found[1], "{both}");
+    let error = caller.error(&["symbol", "@wbe/src/a.rs:2"]);
+    assert!(error.contains("no directory has the name 'wbe'"), "{error}");
+}
+
+#[test]
 fn what_only_looks_like_a_name_stays_as_it_is() {
     let here = git("alike", "here");
     here.write("@types/node.ts", "function f() {}\n");

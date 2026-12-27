@@ -16,7 +16,7 @@ use ard::elsewhere;
 use ard::feeder::{self, Source};
 use ard::files::Filter;
 use ard::history::{blame, log, version};
-use ard::lookup::{self, Request};
+use ard::lookup::{self, Answers, Request, lines};
 use ard::model::{Envelope, Error, ErrorCode, ExitCode};
 use ard::names::{self, Bound};
 use ard::outlines;
@@ -107,9 +107,11 @@ enum Command {
     },
 
     /// Print functions, types and other symbols by name
-    #[command(override_usage = "ard symbol [OPTIONS] [PATH] <NAME>...")]
+    #[command(override_usage = "ard symbol [OPTIONS] [PATH] <NAME>...\n       \
+                          ard symbol [OPTIONS] <FILE:LINE>...")]
     Symbol {
-        /// Names of symbols; before or after them, the file or directory to look in
+        /// Names of symbols; before or after them, the file or directory to look in. Or only lines
+        /// of files, as in a.rs:40, for the functions that hold them
         #[arg(required = true, value_name = "NAME")]
         args: Vec<OsString>,
 
@@ -226,6 +228,12 @@ impl Command {
                 Ok(())
             }
             Self::Outline { paths: given, .. } => paths(given),
+            Self::Symbol { args, .. } if args.first().is_some_and(|arg| lines::is_place(arg)) => {
+                for arg in args {
+                    *arg = names::expand_path(arg)?;
+                }
+                Ok(())
+            }
             // The path comes first, or last. JSON can have parts with such names.
             Self::Symbol { args, .. } => match &mut args[..] {
                 [first, .., last] => expand(first).and_then(|()| expand(last)),
@@ -843,6 +851,10 @@ fn run(cli: &Cli, name: Option<&'static str>) -> Result<Output, Failure> {
         ..
     } = &cli.command
     {
+        let whole: Vec<OsString> = args.iter().map(|arg| places::undo_git_bash(arg)).collect();
+        if whole.first().is_some_and(|arg| lines::is_place(arg)) {
+            return print_symbols_at(cli, &whole, at, *line);
+        }
         let request = symbol_request(args, at).map_err(|error| Failure::new(name, error))?;
         let request = Request {
             line: line.map(NonZeroUsize::get),
@@ -1123,11 +1135,41 @@ fn print_blame(cli: &Cli, args: &BlameArgs) -> Result<Vec<u8>, Failure> {
     }
 }
 
+/// Symbols that hold these lines.
+fn print_symbols_at(
+    cli: &Cli,
+    args: &[OsString],
+    at: &At,
+    line: Option<NonZeroUsize>,
+) -> Result<Output, Failure> {
+    let answers = lines::parse(args).and_then(|mut lines| {
+        if line.is_some() {
+            return Err(Error::new(
+                ErrorCode::Usage,
+                "--line selects one of several symbols, so give a name",
+            ));
+        }
+        for line in &mut lines {
+            line.path = at.file(&line.path)?;
+        }
+        lines::lookup(&lines, &cli.config()?)
+    });
+    print_answers(cli, answers, &Request::default())
+}
+
 /// Symbols of a directory, or several of a file.
 fn print_symbols(cli: &Cli, request: &Request) -> Result<Output, Failure> {
-    let limits = cli.limits();
     let answers = cli.config();
     let answers = answers.and_then(|config| lookup::lookup(request, &config));
+    print_answers(cli, answers, request)
+}
+
+fn print_answers(
+    cli: &Cli,
+    answers: Result<Answers, Error>,
+    request: &Request,
+) -> Result<Output, Failure> {
+    let limits = cli.limits();
     let answers = answers.map_err(|error| Failure::new(Some("symbol"), error))?;
     let code = answers.missing().next().map(|one| one.error.code);
     let code = code.map_or(ExitCode::Success, ErrorCode::exit_code);

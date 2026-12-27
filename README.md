@@ -67,6 +67,10 @@ instructions of the agent, such as `AGENTS.md`, is enough:
 Read and search code with `ard`. Run `ard --help` once to learn how.
 ```
 
+It goes together with [`aed`](https://github.com/aglet-dev/aed), which changes files, and
+[`ash`](https://github.com/aglet-dev/ash), which runs builds and tests. `ard --help` tells an
+agent what each of them is for.
+
 Or save the skill where the agent looks for skills, so that it is only read when it is
 needed. For Claude Code, that is:
 
@@ -169,7 +173,7 @@ src/lib.rs:1-3 of 21
 | Form | Lines |
 | :-- | :-- |
 | `a.rs` | All |
-| `a.rs:40` | One line |
+| `a.rs:40` | One line, also as `a.rs:40:7`, the form with a column that compilers print |
 | `a.rs:10-40` | From 10 to 40, both included |
 | `a.rs:200-` | From 200 to the end |
 | `a.rs:10-40,80-95` | Several ranges, with `--` between them |
@@ -258,8 +262,9 @@ after that: ard read multicolumn.pdf -s 2 --max-chars 200
 ## Output of commands and logs
 
 Tests and builds can print far more than an agent should read, and `| tail` or
-`| grep error` lose the error or what belongs to it. Pipe the output to `ard`
-instead:
+`| grep error` lose the error or what belongs to it. Run them with
+[`ash`](https://github.com/aglet-dev/ash) if you have it, which also keeps the exit code
+and the whole log. Without it, pipe the output to `ard` instead:
 
 ```console
 $ make -k 2>&1 | ard
@@ -418,6 +423,23 @@ $ ard symbol src Diff::to_text Overrides
 - In a directory, a part of a long function (see below) is not found by a method that
   is only called, as in `a.b()`, except in Kotlin, Swift, JavaScript, TypeScript, C#
   and Ruby.
+
+Compilers and tests say where something went wrong by file and line. `ard symbol` takes
+such places as they are, and prints the function or type around each:
+
+```console
+$ ard symbol src/budget.rs:21:13 src/lib.rs:3
+src/budget.rs:18-24 | method ClippedLine::fmt
+18	    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+...
+src/lib.rs:3 | module blocks
+3	pub mod blocks;
+```
+
+- What holds several of the lines is printed once. `src/a.rs:40,80` are two lines of one file.
+- Of a function of 100 lines or more, it prints the part around the line that the outline
+  marks `block` (see below), or else 20 lines on each side.
+- With `--json`, more than one line gives a list, as more than one name does.
 
 ### Long functions
 
