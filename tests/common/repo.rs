@@ -43,13 +43,17 @@ impl Repo {
     pub fn isolate(&self, command: &mut Command) {
         let beside = self.root.with_extension("config");
         fs::write(&beside, "").unwrap();
+        // Otherwise a commit starts maintenance in the background, whose lock
+        // comes and goes while a test looks at the files.
+        let of_git = self.root.with_extension("gitconfig");
+        fs::write(&of_git, "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n").unwrap();
         for role in ["AUTHOR", "COMMITTER"] {
             command.env(format!("GIT_{role}_NAME"), "Test");
             command.env(format!("GIT_{role}_EMAIL"), "test@example.com");
         }
         command
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", &beside)
+            .env("GIT_CONFIG_GLOBAL", &of_git)
             .env("JJ_CONFIG", &beside)
             .env("JJ_USER", "Test")
             .env("JJ_EMAIL", "test@example.com")
