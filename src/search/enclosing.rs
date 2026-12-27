@@ -71,10 +71,19 @@ impl Source {
     }
 }
 
-/// What to show for a match in line `n`: the function or type that holds it if
-/// that is not long, else the smallest block of it that does, else the lines
-/// next to the match. In Markdown, always the latter.
-fn part_of(symbols: &[Symbol], n: usize, context: Context, last: usize) -> Part {
+/// What of the code around a line makes sense by itself.
+#[derive(Debug, Clone, Copy)]
+pub enum Around<'a> {
+    /// The function or type that holds it, which is not long.
+    Whole(&'a Symbol),
+    /// The smallest block that does, of a symbol that is long.
+    Block { block: &'a Symbol, of: &'a Symbol },
+    /// No such block of this symbol is short.
+    Long(&'a Symbol),
+}
+
+/// Finds the innermost function or type that holds line `n`.
+pub fn around(symbols: &[Symbol], n: usize) -> Option<Around<'_>> {
     let length = |symbol: &&Symbol| symbol.end - symbol.start;
     let is_short = |symbol: &&Symbol| length(symbol) < LONG;
     let holding = symbols.iter().filter(|symbol| symbol.holds(n));
@@ -83,40 +92,47 @@ fn part_of(symbols: &[Symbol], n: usize, context: Context, last: usize) -> Part 
     // Of equally long ones, the last is the innermost.
     named.reverse();
     named.sort_by_key(length);
-    let Some(innermost) = named.first() else {
-        return Part::window(n, context, last);
-    };
+    let innermost = *named.first()?;
+    // A function inside of a function says little without the outer one.
+    let outer = named.iter().skip(1);
+    let outer = outer.take_while(|symbol| symbol.kind.is_code() && is_short(symbol));
+    let shown = outer.last().copied().unwrap_or(innermost);
+    if is_short(&shown) {
+        return Some(Around::Whole(shown));
+    }
+    let block = blocks.into_iter().filter(is_short).min_by_key(length);
+    Some(match block {
+        Some(block) => Around::Block {
+            block,
+            of: innermost,
+        },
+        None => Around::Long(innermost),
+    })
+}
+
+/// What to show for a match in line `n`: the function or type that holds it if
+/// that is not long, else the smallest block of it that does, else the lines
+/// next to the match. In Markdown, always the latter.
+fn part_of(symbols: &[Symbol], n: usize, context: Context, last: usize) -> Part {
     let owner = |symbol: &Symbol| Owner {
         kind: symbol.kind,
         name: symbol.name.clone(),
         start: symbol.start,
         end: symbol.end,
     };
-    // A function inside of a function says little without the outer one.
-    let outer = named.iter().skip(1);
-    let outer = outer.take_while(|symbol| symbol.kind.is_code() && is_short(symbol));
-    let shown = outer.last().unwrap_or(innermost);
     let part = |symbol: &Symbol, owned_by: &Symbol| Part {
         start: symbol.start,
         end: symbol.end,
         symbol: Some(owner(owned_by)),
     };
-    // Prose is not as closely knit as code: what is near the match will do, and
-    // whole sections would leave no room for the code that is looked for.
-    if shown.kind == Kind::Section {
-        return Part {
-            symbol: Some(owner(shown)),
-            ..Part::window(n, context, last)
-        };
-    }
-    if is_short(shown) {
-        return part(shown, shown);
-    }
-    let block = blocks.iter().copied().filter(is_short).min_by_key(length);
-    match block {
-        Some(block) => part(block, innermost),
-        None => Part {
-            symbol: Some(owner(innermost)),
+    match around(symbols, n) {
+        None => Part::window(n, context, last),
+        // Prose is not as closely knit as code: what is near the match will do,
+        // and whole sections would leave no room for the code that is looked for.
+        Some(Around::Whole(symbol)) if symbol.kind != Kind::Section => part(symbol, symbol),
+        Some(Around::Block { block, of }) => part(block, of),
+        Some(Around::Whole(symbol) | Around::Long(symbol)) => Part {
+            symbol: Some(owner(symbol)),
             ..Part::window(n, context, last)
         },
     }

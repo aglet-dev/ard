@@ -343,3 +343,33 @@ fn commands_without_line_numbers_give_back_the_exact_text() {
         assert_eq!(found, source.to_owned() + &rest, "{max_chars}");
     }
 }
+
+#[test]
+fn a_place_can_be_given_as_compilers_print_it() {
+    let dir = files("places_column");
+    fs::write(dir.join("Makefile"), "all:\n\ttrue\n").unwrap();
+    let expected = "a.rs:9 of 40\n9\ta.rs 9\n";
+    for args in [&["read", "a.rs:9:4"][..], &["a.rs:9:4"], &["a.rs:9:0"]] {
+        assert_eq!(stdout(&dir, args), expected, "{args:?}");
+    }
+    let several = ["a.rs:9:4", "a.rs:3:1", "b.txt:5:2", "Makefile:2:2"];
+    let plain = ["a.rs:9", "a.rs:3", "b.txt:5", "Makefile:2"];
+    assert_eq!(stdout(&dir, &several), stdout(&dir, &plain));
+    assert_eq!(read_json(&dir, &several), read_json(&dir, &plain));
+    // The message names the file, not the file with a line.
+    let output = run(&dir, &["read", "gone.rs:9:4"]);
+    assert_eq!(output.status.code(), Some(2));
+    let error = text(&output.stderr);
+    assert!(
+        error.starts_with("error: cannot read 'gone.rs': "),
+        "{error}"
+    );
+
+    // Names with colons still win. Windows has no such files.
+    if cfg!(unix) {
+        fs::write(dir.join("a.rs:9"), "one\ntwo\n").unwrap();
+        assert_eq!(stdout(&dir, &["a.rs:9:2"]), "a.rs:9:2 of 2\n2\ttwo\n");
+        fs::write(dir.join("a.rs:9:2"), "three\n").unwrap();
+        assert_eq!(stdout(&dir, &["a.rs:9:2"]), "a.rs:9:2:1 of 1\n1\tthree\n");
+    }
+}

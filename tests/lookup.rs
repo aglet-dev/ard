@@ -448,3 +448,153 @@ fn headings_are_found_if_no_code_has_the_name() {
     assert_eq!(run(&dir, &["symbol", "How to"]).0, 1);
     assert_eq!(run(&dir, &["symbol", "README.md", "How to"]).0, 0);
 }
+
+#[test]
+fn a_line_stands_for_the_function_around_it() {
+    let dir = project("lookup_lines");
+    let expected = run(&dir, &["symbol", "src/a.rs", "only"]);
+    assert_eq!(expected.0, 0);
+    for place in ["src/a.rs:5", "src/a.rs:6", "src/a.rs:6:9", "src/a.rs:7:0"] {
+        assert_eq!(run(&dir, &["symbol", place]), expected, "{place}");
+    }
+    let json = |args: &[&str]| run_json(&dir, args);
+    assert_eq!(
+        json(&["symbol", "src/a.rs:6"]),
+        json(&["symbol", "src/a.rs", "only"])
+    );
+    // Outside of its methods, a type is the innermost.
+    let (_, out, _) = run(&dir, &["symbol", "src/a.rs:3"]);
+    assert!(out.starts_with("src/a.rs:3-8 | impl Reader\n"), "{out}");
+
+    // Each function is printed once, in the order of the lines.
+    let args = [
+        "src/use.rs:2:5",
+        "src/a.rs:6,4",
+        "src/use.rs:3",
+        "src/a.rs:5:1",
+    ];
+    let (code, out, error) = run(&dir, &[&["symbol"], &args[..]].concat());
+    assert_eq!((code, error.as_str()), (0, ""));
+    let headers: Vec<&str> = out.lines().filter(|line| line.contains(" | ")).collect();
+    assert_eq!(
+        headers,
+        [
+            "src/use.rs:1-4 | function main",
+            "src/a.rs:5-7 | method Reader::only",
+            "src/a.rs:4 | method Reader::open",
+        ]
+    );
+    let (_, json) = run_json(&dir, &[&["symbol"], &args[..]].concat());
+    assert_eq!(json["data"]["symbols"].as_array().unwrap().len(), 3);
+    // Two questions get a list, whatever the answer is.
+    let (_, json) = run_json(&dir, &["symbol", "src/a.rs:5,6"]);
+    assert_eq!(json["data"]["symbols"][0]["symbol"]["name"], "Reader::only");
+}
+
+#[test]
+fn of_a_long_function_the_part_around_the_line_is_shown() {
+    let dir = directory("lookup_lines_long");
+    let steps = |from: usize, to: usize| -> String {
+        (from..=to).map(|n| format!("    step({n});\n")).collect()
+    };
+    let text = format!(
+        "fn long() {{\n{}    for one in all {{\n{}    }}\n{}}}\n",
+        steps(2, 99),
+        steps(101, 118),
+        steps(120, 249)
+    );
+    write(&dir, &[("a.rs", &text)]);
+    let header = |args: &[&str]| {
+        let (code, out, _) = run(&dir, args);
+        assert_eq!(code, 0, "{args:?}");
+        let headers = out.lines().filter(|line| line.contains(" | "));
+        headers.map(str::to_owned).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        header(&["symbol", "a.rs:110:9"]),
+        ["a.rs:100-119 | block long::for"]
+    );
+    assert_eq!(
+        header(&["symbol", "a.rs:200"]),
+        ["a.rs:180-220 of 1-250 | function long"]
+    );
+    // Not beyond the function, and once for lines that are close.
+    assert_eq!(
+        header(&["symbol", "a.rs:240,225,3"]),
+        [
+            "a.rs:205-250 of 1-250 | function long",
+            "a.rs:1-23 of 1-250 | function long"
+        ]
+    );
+    let (_, json) = run_json(&dir, &["symbol", "a.rs:200"]);
+    assert_eq!(json["truncated"], false);
+    let data = &json["data"];
+    assert_eq!((&data["start"], &data["end"]), (&json!(180), &json!(220)));
+    assert_eq!(data["symbol"]["end"], 250);
+
+    // What the budget leaves out is not more than the part.
+    let args = ["symbol", "a.rs:200", "--max-chars", "100"];
+    let (_, json) = run_json(&dir, &args);
+    let next = json["next"].as_array().unwrap();
+    assert!(next.contains(&json!("220")), "{next:?}");
+}
+
+#[test]
+fn a_line_without_a_function_leads_on() {
+    let dir = project("lookup_lines_none");
+    let (code, out, error) = run(&dir, &["symbol", "src/a.rs:2"]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert_eq!(
+        error,
+        "error: no symbol in 'src/a.rs' holds line 2; what is near it: ard read src/a.rs:1-8\n"
+    );
+    let (code, json) = run_json(&dir, &["symbol", "src/a.rs:2"]);
+    assert_eq!((code, &json["error"]["code"]), (1, &json!("not_found")));
+    let (code, _, error) = run(&dir, &["symbol", "src/a.rs:9"]);
+    assert_eq!(code, 1);
+    assert_eq!(error, "error: no line 9 in 'src/a.rs', which has 8 lines\n");
+
+    // The others are printed all the same.
+    let args = ["symbol", "src/a.rs:6:1", "gone.rs:3:4", "src/b.rs:4"];
+    let (code, out, error) = run(&dir, &args);
+    assert_eq!(code, 2);
+    assert!(out.contains("Reader::only") && out.contains("Writer::open"));
+    assert!(
+        error.starts_with("error: cannot read 'gone.rs': "),
+        "{error}"
+    );
+    let (_, json) = run_json(&dir, &args);
+    assert_eq!(json["data"]["symbols"][1]["name"], "gone.rs:3");
+
+    for (args, expected) in [
+        (&["symbol", "src/a.rs:4-6"][..], "'src/a.rs:4-6' is a range"),
+        (&["symbol", "src/a.rs:4-"], "'src/a.rs:4-' is a range"),
+        (
+            &["symbol", "src/a.rs:4", "open"],
+            "'open' is no line of a file",
+        ),
+        (&["symbol", "src/a.rs:4", "--line", "4"], "--line selects"),
+    ] {
+        let (code, _, error) = run(&dir, args);
+        assert_eq!(code, 2, "{args:?}");
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn names_with_numbers_behind_a_colon_stay_names() {
+    let dir = directory("lookup_lines_names");
+    write(
+        &dir,
+        &[
+            ("a.json", "{\n  \"node:20\": {\"x\": 1},\n  \"y\": 2\n}\n"),
+            ("notes.md", "# Notes\n\n## At 10:30\n\nText.\n"),
+        ],
+    );
+    let (code, out, _) = run(&dir, &["symbol", "a.json", "node:20"]);
+    assert_eq!(code, 0);
+    assert!(out.starts_with("a.json:2 | "), "{out}");
+    let (code, out, _) = run(&dir, &["symbol", "At 10:30"]);
+    assert_eq!(code, 0);
+    assert!(out.starts_with("notes.md:3-5 | section "), "{out}");
+}

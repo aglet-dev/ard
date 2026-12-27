@@ -38,6 +38,8 @@ follows its number and a tab. `--` stands between ranges.
 - Files that are not UTF-8, or UTF-16 with a byte order mark, are decoded with a guessed
   encoding, which the first line names. Invalid bytes in UTF-8 text are replaced by U+FFFD
   and counted in the first line. Binary files are refused.
+- `src/a.rs:40:7`, as compilers print it, is line 40. For all of the function around it, use
+  `ard symbol src/a.rs:40:7`.
 - PowerShell splits arguments at commas, so `'a.rs:10-40,80-95'` needs quotes there.
 
 ## Notebooks and PDF files

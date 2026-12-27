@@ -11,6 +11,8 @@ use serde::Serialize;
 
 use crate::budget::Budget;
 use crate::config::{Config, Overrides};
+use crate::history::version::Version;
+use crate::language::Language;
 use crate::model::{Envelope, Error, ErrorCode};
 use crate::reader::{self, ReadData, Reading, Span, on_one_line, plural};
 use crate::resume::{command_line, json_args, operand, push_limits};
@@ -29,25 +31,27 @@ pub struct Place {
 
 impl Place {
     /// Takes `a.rs`, `a.rs:40`, `a.rs:10-40`, `a.rs:200-` and `a.rs:10-40,80-95`.
-    /// A file that has such a name itself is taken as a file.
+    /// Compilers print `a.rs:40:7`, of which the column is left out. A file that
+    /// has such a name itself is taken as a file.
     pub fn parse(arg: &OsStr) -> Self {
         let whole = Self {
             path: arg.into(),
             spans: Vec::new(),
         };
-        let bytes = arg.as_encoded_bytes();
-        let Some(colon) = bytes.iter().rposition(|byte| *byte == b':') else {
+        let Some((path, last)) = split_at_colon(arg) else {
             return whole;
         };
-        let spans = std::str::from_utf8(&bytes[colon + 1..]).ok();
-        let Some(spans) = spans.and_then(parse_spans).filter(|_| colon > 0) else {
-            return whole;
+        let exists = |path: &OsStr| from_git_bash(path).symlink_metadata().is_ok();
+        let (path, spans) = match line_before_column(path, last) {
+            Some((file, line)) if !exists(path) => (file, vec![line]),
+            _ => match parse_spans(last) {
+                Some(spans) => (path, spans),
+                None => return whole,
+            },
         };
-        if whole.path.symlink_metadata().is_ok() {
+        if exists(arg) {
             return whole;
         }
-        // SAFETY: the text is split right before an ASCII character.
-        let path = unsafe { OsStr::from_encoded_bytes_unchecked(&bytes[..colon]) };
         Self {
             path: from_git_bash(path),
             spans,
@@ -99,6 +103,34 @@ pub fn undo_git_bash(arg: &OsStr) -> OsString {
         Some(list) => list.replace(';', ":").replace('\\', "/").into(),
         None => arg.to_owned(),
     }
+}
+
+/// Splits `a.rs:40` at its last colon.
+fn split_at_colon(arg: &OsStr) -> Option<(&OsStr, &str)> {
+    let bytes = arg.as_encoded_bytes();
+    let colon = bytes.iter().rposition(|byte| *byte == b':')?;
+    let after = std::str::from_utf8(&bytes[colon + 1..]).ok()?;
+    // SAFETY: the text is split right before an ASCII character.
+    let before = unsafe { OsStr::from_encoded_bytes_unchecked(&bytes[..colon]) };
+    (colon > 0).then_some((before, after))
+}
+
+/// The file and the line, if this is `a.rs:40` and a column. In `HEAD:40:7`, the
+/// file is called `40`, so there has to be more than a word before the line.
+fn line_before_column<'a>(place: &'a OsStr, column: &str) -> Option<(&'a OsStr, Span)> {
+    // Some tools count columns from 0.
+    let is_column = !column.is_empty() && column.bytes().all(|byte| byte.is_ascii_digit());
+    let (file, line) = split_at_colon(place).filter(|_| is_column)?;
+    let [span] = parse_spans(line)?[..] else {
+        return None;
+    };
+    let is_version = || {
+        // `:2:a.rs` is one side of a merge.
+        !matches!(file.as_encoded_bytes(), [b':', b'0'..=b'3']) && Version::parse(file).is_some()
+    };
+    let path = from_git_bash(file);
+    let is_file = Language::of(&path).is_some() || path.symlink_metadata().is_ok() || is_version();
+    (is_file && span.end == Some(span.start)).then_some((file, span))
 }
 
 /// `None` if this is something else, which may be part of a file name.
@@ -404,11 +436,40 @@ mod tests {
             ),
             (r"C:\a.rs:1-2", r"C:\a.rs", vec![span(1, Some(2))]),
             ("x:3:4", "x:3", vec![span(4, Some(4))]),
+            ("HEAD:a.rs:40", "HEAD:a.rs", vec![span(40, Some(40))]),
+            ("HEAD:3:4", "HEAD:3", vec![span(4, Some(4))]),
+            (":2:3:4", ":2:3", vec![span(4, Some(4))]),
+            ("a.rs:3-5:7", "a.rs:3-5", vec![span(7, Some(7))]),
         ] {
             let place = Place::parse(OsStr::new(arg));
             assert_eq!(place.path, Path::new(path), "{arg}");
             assert_eq!(place.spans, spans, "{arg}");
             assert_eq!(place.to_arg(), arg);
+        }
+    }
+
+    #[test]
+    fn a_column_after_the_line_is_left_out() {
+        for (arg, path, line) in [
+            ("a.rs:40:7", "a.rs", 40),
+            // Not all count from 1.
+            ("a.py:40:0", "a.py", 40),
+            // A file that is there needs no known name.
+            ("Cargo.lock:3:1", "Cargo.lock", 3),
+            ("LICENSES/x.rs:3:1", "LICENSES/x.rs", 3),
+            ("src:3:1", "src", 3),
+            ("HEAD~3:Makefile:3:1", "HEAD~3:Makefile", 3),
+            (
+                "HEAD@{2024-01-31 10:00}:a:3:1",
+                "HEAD@{2024-01-31 10:00}:a",
+                3,
+            ),
+            (":2:Makefile:3:1", ":2:Makefile", 3),
+            (r"C:\a.rs:3:1", r"C:\a.rs", 3),
+        ] {
+            let place = Place::parse(OsStr::new(arg));
+            assert_eq!(place.path, Path::new(path), "{arg}");
+            assert_eq!(place.spans, [span(line, Some(line))], "{arg}");
         }
     }
 
