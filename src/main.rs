@@ -12,11 +12,13 @@ use std::process::exit;
 use ard::config::{self, Config, OnInvalid, Overrides};
 use ard::diff;
 use ard::digest;
+use ard::elsewhere;
 use ard::feeder::{self, Source};
 use ard::files::Filter;
 use ard::history::{blame, log, version};
 use ard::lookup::{self, Request};
 use ard::model::{Envelope, Error, ErrorCode, ExitCode};
+use ard::names::{self, Bound};
 use ard::outlines;
 use ard::places::{self, Place};
 use ard::reader::{self, Selection, Span};
@@ -27,9 +29,9 @@ use ard::symbol::{self, NotFound};
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 
-const COMMANDS: [&str; 12] = [
-    "read", "outline", "symbol", "search", "diff", "log", "blame", "shims", "exec", "env",
-    "skills", "help",
+const COMMANDS: [&str; 14] = [
+    "read", "outline", "symbol", "search", "diff", "log", "blame", "bind", "unbind", "shims",
+    "exec", "env", "skills", "help",
 ];
 
 /// Leads the calls that the files in a shim directory make. Not documented,
@@ -59,6 +61,12 @@ const PLANNED: [&str; 2] = ["batch", "mcp"];
 #[derive(Parser)]
 #[command(version, arg_required_else_help = true, disable_help_subcommand = true)]
 struct Cli {
+    /// Do this in another directory: 'ard -C DIR diff'. '-C' comes before the command, and every
+    /// path is one from DIR
+    // Handled before anything is parsed.
+    #[arg(short = 'C', value_name = "DIR")]
+    directory: Option<PathBuf>,
+
     /// Print the result as one JSON object, with the next command as an argument array
     #[arg(long, global = true)]
     json: bool,
@@ -141,6 +149,26 @@ enum Command {
     /// Show which commit last changed each line of a file
     Blame(BlameArgs),
 
+    /// Give a directory a short name, or list the names
+    Bind {
+        /// The name, of lowercase letters, digits, '-' and '_'
+        #[arg(requires = "dir")]
+        name: Option<String>,
+
+        /// The directory that '@NAME' stands for from now on
+        dir: Option<PathBuf>,
+
+        /// Take the name away from another directory
+        #[arg(long)]
+        force: bool,
+    },
+
+    /// Take the name of a directory away
+    Unbind {
+        /// The name
+        name: String,
+    },
+
     /// Create stand-ins for sed, cat, head, tail and grep
     Shims {
         /// Directory for the stand-ins, such as ~/.ard/shims
@@ -177,6 +205,51 @@ enum Command {
 
     #[command(external_subcommand)]
     Planned(Vec<OsString>),
+}
+
+impl Command {
+    /// Puts directories in the place of names such as `@web`, wherever a path
+    /// can be. What looks for text gets it as it is.
+    fn expand_names(&mut self) -> Result<(), Error> {
+        let paths = |paths: &mut Vec<PathBuf>| {
+            for path in paths {
+                *path = names::expand_path(path.as_os_str())?.into();
+            }
+            Ok(())
+        };
+        let expand = |arg: &mut OsString| names::expand(arg).map(|whole| *arg = whole);
+        match self {
+            Self::Read(ReadArgs { files, .. }) => {
+                for file in files {
+                    *file = names::expand_path(file)?;
+                }
+                Ok(())
+            }
+            Self::Outline { paths: given, .. } => paths(given),
+            // The path comes first, or last. JSON can have parts with such names.
+            Self::Symbol { args, .. } => match &mut args[..] {
+                [first, .., last] => expand(first).and_then(|()| expand(last)),
+                _ => Ok(()),
+            },
+            Self::Search(args) => {
+                if !args.patterns.is_empty()
+                    && let Some(first) = &mut args.pattern
+                {
+                    *first = names::expand_path(first)?;
+                }
+                paths(&mut args.paths)
+            }
+            Self::Diff(DiffArgs { args, operands, .. })
+            | Self::Log(LogArgs { args, operands, .. }) => {
+                args.iter_mut().chain(operands).try_for_each(expand)
+            }
+            Self::Blame(BlameArgs { file, .. }) => {
+                *file = names::expand_path(file)?;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 #[derive(clap::Args)]
@@ -720,6 +793,9 @@ fn main() -> std::process::ExitCode {
     if args.get(1).is_some_and(|arg| arg == INTERNAL) {
         exit(shim_calls::run_internal(&args[2..]));
     }
+    if let Err(error) = go_elsewhere(&mut args) {
+        return report_failure(Failure::new(None, error), wants_json(&args)).into();
+    }
     let command = name_command(&mut args);
     let json = wants_json(&args);
     if let CommandName::Known(Some(name)) = command
@@ -735,7 +811,10 @@ fn main() -> std::process::ExitCode {
     let result = match command {
         CommandName::Mistyped(error) => Err(Failure::new(Some("read"), error)),
         CommandName::Known(name) => match Cli::try_parse_from(&args) {
-            Ok(cli) => run(&cli, name),
+            Ok(mut cli) => match cli.command.expand_names() {
+                Ok(()) => run(&cli, name),
+                Err(error) => Err(Failure::new(name, error)),
+            },
             Err(error) => return report_parse_error(&error, name, json).into(),
         },
     };
@@ -1127,6 +1206,37 @@ fn answer(cli: &Cli) -> Result<Vec<u8>, Error> {
                 result.to_text(&limits).into()
             })
         }
+        Command::Bind { name, dir, force } => {
+            let (Some(name), Some(dir)) = (name, dir) else {
+                let all = names::all()?;
+                let lines = all.iter().map(|one| format!("{}\n", line_of(one)));
+                return Ok(if cli.json {
+                    #[derive(serde::Serialize)]
+                    struct Data {
+                        names: Vec<Bound>,
+                    }
+                    json_line(&Envelope::success("bind", Data { names: all }))
+                } else if all.is_empty() {
+                    b"no names yet; 'ard bind NAME DIR' makes one\n".into()
+                } else {
+                    lines.collect::<String>().into()
+                });
+            };
+            let bound = names::bind(name, dir, *force)?;
+            Ok(if cli.json {
+                json_line(&Envelope::success("bind", bound))
+            } else {
+                format!("bound {}\n", line_of(&bound)).into()
+            })
+        }
+        Command::Unbind { name } => {
+            let bound = names::unbind(name)?;
+            Ok(if cli.json {
+                json_line(&Envelope::success("unbind", bound))
+            } else {
+                format!("unbound {}\n", line_of(&bound)).into()
+            })
+        }
         Command::Shims { dir, check } => {
             let report = if *check {
                 install::check(dir)?
@@ -1168,6 +1278,13 @@ fn answer(cli: &Cli) -> Result<Vec<u8>, Error> {
     }
 }
 
+/// A name as it is used, and what it stands for.
+fn line_of(bound: &Bound) -> String {
+    let dir = reader::on_one_line(&bound.dir.to_string_lossy());
+    let note = if bound.in_ash { " | also in ash" } else { "" };
+    format!("@{} {dir}{note}", bound.name)
+}
+
 fn json_line<T: serde::Serialize>(envelope: &Envelope<T>) -> Vec<u8> {
     (envelope.to_json() + "\n").into()
 }
@@ -1179,6 +1296,57 @@ enum CommandName {
     Mistyped(Error),
 }
 
+/// Whether an option of all commands is followed by its value.
+fn takes_value(cli: &clap::Command, arg: &OsStr) -> bool {
+    let name = arg.to_str().and_then(|arg| arg.strip_prefix("--"));
+    name.is_some_and(|name| {
+        cli.get_arguments()
+            .any(|option| option.get_long() == Some(name) && option.get_action().takes_values())
+    })
+}
+
+fn is_option(arg: &OsStr) -> bool {
+    arg.as_encoded_bytes().starts_with(b"-") && arg != "-" && arg != "--"
+}
+
+/// Does what `-C DIR` and `@NAME` before the command say, and takes them out of
+/// the arguments. As in git, one `-C` starts where the last one led to.
+fn go_elsewhere(args: &mut Vec<OsString>) -> Result<(), Error> {
+    let mut cli = None;
+    let mut index = 1;
+    while let Some(arg) = args.get(index) {
+        if let Some(value) = arg.as_encoded_bytes().strip_prefix(b"-C") {
+            // SAFETY: what is left after an ASCII character.
+            let value = unsafe { OsStr::from_encoded_bytes_unchecked(value) }.to_owned();
+            let is_apart = value.is_empty();
+            let dir = match is_apart {
+                false => value,
+                true => args.get(index + 1).cloned().ok_or_else(|| {
+                    Error::new(
+                        ErrorCode::Usage,
+                        "-C needs a directory, as in 'ard -C DIR diff'",
+                    )
+                })?,
+            };
+            let given: Vec<OsString> = args.drain(index..=index + usize::from(is_apart)).collect();
+            elsewhere::enter(names::expand_path(&dir)?.as_ref(), &given)?;
+        } else if is_option(arg) {
+            let cli = cli.get_or_insert_with(Cli::command);
+            index += if takes_value(cli, arg) { 2 } else { 1 };
+        } else if let Some(name) = names::alone(arg)
+            && !names::is_beside(name)
+            && args[index + 1..].iter().any(|arg| !is_option(arg))
+        {
+            let dir = names::directory(name)?;
+            let given = [args.remove(index)];
+            elsewhere::enter(&dir, &given)?;
+        } else {
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// Finds the command, and turns `ard <file> ...` into `ard read <file> ...`,
 /// so that both are parsed the same way. A command name always wins over a
 /// file of that name.
@@ -1187,18 +1355,10 @@ enum CommandName {
 /// position, and file names may be exactly that.
 fn name_command(args: &mut Vec<OsString>) -> CommandName {
     let cli = Cli::command();
-    let takes_value = |arg: &OsStr| {
-        let name = arg.to_str().and_then(|arg| arg.strip_prefix("--"));
-        name.is_some_and(|name| {
-            cli.get_arguments()
-                .any(|option| option.get_long() == Some(name) && option.get_action().takes_values())
-        })
-    };
     let mut index = 1;
     while let Some(arg) = args.get(index) {
-        let is_option = arg.as_encoded_bytes().starts_with(b"-") && arg != "-" && arg != "--";
-        if is_option {
-            index += if takes_value(arg) { 2 } else { 1 };
+        if is_option(arg) {
+            index += if takes_value(&cli, arg) { 2 } else { 1 };
             continue;
         }
         let mut names = COMMANDS.into_iter().chain(PLANNED);
@@ -1270,6 +1430,20 @@ fn report_parse_error(error: &clap::Error, command: Option<&'static str>, json: 
             "\n\n  tip: to read several places at once, use 'ard read a.rs:10-40,80-95 b.rs:5-9'";
         let end = text.find("\n\n").unwrap_or(text.len());
         text.insert_str(end, hint);
+    }
+    let mut option = text.split('\'').skip(1).step_by(2);
+    let is_directory = match command {
+        // There it is a number of lines, by which it is not named.
+        Some("search") => {
+            text.starts_with("error: invalid value") && text.contains("--context <N>")
+        }
+        _ => option.any(|option| option == "-C"),
+    };
+    if is_directory && let Some(command) = command {
+        let hint =
+            format!("\n\n  tip: -C DIR comes before the command, as in 'ard -C DIR {command}'");
+        let end = text.find("\n\n").unwrap_or(text.len());
+        text.insert_str(end, &hint);
     }
     if let Some(start) = text.find("\n\n  tip: to pass '") {
         // An unknown option is seldom meant as a value.

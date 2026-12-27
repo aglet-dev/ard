@@ -14,7 +14,7 @@ use crate::budget::{Budget, elide_middle};
 use crate::config::{Config, Overrides};
 use crate::content::Content;
 use crate::diff::patch::unquote;
-use crate::diff::vcs::{check_not_in_directory, failure, path_from_bytes, usage};
+use crate::diff::vcs::{Found, check_not_in_directory, failure, path_from_bytes, usage};
 use crate::encoding;
 use crate::model::{Envelope, Error};
 use crate::places::Place;
@@ -152,7 +152,7 @@ pub fn blame(query: &Query, config: &Config) -> Result<Blame, NotFound> {
         let commit = commits.get(&origin.commit);
         let is_new = commit.is_some() && told.insert((&origin.commit, &origin.path));
         let other_path = (origin.path != subject.path).then(|| {
-            let path = subject.repository.places.relative(&origin.path);
+            let path = subject.repository.places.shown(&origin.path);
             path.to_string_lossy().into_owned()
         });
         let end = run.last().map_or(origin.line, |last| last.line);
@@ -222,7 +222,7 @@ fn open(given: &Path) -> Result<(Subject, Content), Error> {
         && let Some(version) = Version::parse(given.as_os_str())
     {
         let missing = on_disk.err();
-        let repository = Repository::here()?;
+        let repository = Repository::new(Found::holding_version(&version.file)?);
         let located = version::locate(&version, &repository, missing.as_ref())?;
         if located.has_conflict {
             return Err(in_conflict(given));
@@ -236,22 +236,14 @@ fn open(given: &Path) -> Result<(Subject, Content), Error> {
         return Ok((subject, Content::memory(located.bytes)));
     }
     let content = on_disk?;
-    let repository = Repository::here()?;
     // git blames a link itself, not what it leads to.
     let is_link = given
         .symlink_metadata()
         .is_ok_and(|metadata| metadata.is_symlink());
-    let path = match given.canonicalize() {
-        Ok(real) if is_link => repository.places.rooted(&real)?,
-        _ => repository.places.rooted(given)?,
-    };
-    if let Some(inner) = repository.is_elsewhere(&path) {
-        return Err(failure(format!(
-            "'{}' is in another repository, such as a submodule; run 'ard blame' in '{}'",
-            given.display(),
-            repository.places.relative(&inner).display()
-        )));
-    }
+    let real = given.canonicalize().ok().filter(|_| is_link);
+    let file = real.as_deref().unwrap_or(given);
+    let repository = Repository::new(Found::holding(file)?);
+    let path = repository.places.rooted(file)?;
     let jj = match repository.has_git {
         true => None,
         false => Some(repository.jj_commit("@")?),
@@ -314,7 +306,7 @@ impl Subject {
         let output = match self.repository.run_git(&args) {
             Ok(output) => output,
             Err(error) if error.message.contains("no such path") => {
-                let path = self.repository.places.relative(&self.path);
+                let path = self.repository.places.shown(&self.path);
                 return Err(failure(format!(
                     "'{}' is not in the last commit, so no line of it has one",
                     path.display()

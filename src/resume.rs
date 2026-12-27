@@ -5,6 +5,7 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 
 use crate::config::Overrides;
+use crate::elsewhere;
 use crate::errors::Lines;
 
 /// Where hidden text starts.
@@ -139,6 +140,7 @@ pub(crate) fn operand(path: &Path) -> OsString {
 /// Returns `None` if an argument cannot be written as text.
 #[cfg(not(windows))]
 pub fn command_line(args: &[OsString]) -> Option<String> {
+    let args = elsewhere::command(args);
     let quoted: Vec<String> = args.iter().map(|arg| quote(arg)).collect();
     Some(quoted.join(" "))
 }
@@ -175,6 +177,7 @@ pub(crate) fn shell_word(arg: &OsStr) -> String {
 
 #[cfg(windows)]
 pub fn command_line(args: &[OsString]) -> Option<String> {
+    let args = elsewhere::command(args);
     let quoted: Option<Vec<String>> = args.iter().map(|arg| quote(arg)).collect();
     Some(quoted?.join(" "))
 }
@@ -202,7 +205,8 @@ fn quote(arg: &OsStr) -> Option<String> {
 /// The arguments as strings for JSON, or `None` if one is not valid Unicode:
 /// a command with a mangled path would only fail.
 pub fn json_args(args: &[OsString]) -> Option<Vec<String>> {
-    args.iter()
+    elsewhere::command(args)
+        .iter()
         .map(|arg| arg.to_str().map(str::to_owned))
         .collect()
 }

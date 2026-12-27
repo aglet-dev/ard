@@ -19,6 +19,8 @@ To look behind a commit such as 1a2b3c4, blame the file before it:
 `ard blame 1a2b3c4^:src/a.rs`. For everything that happened to a function, use
 `ard log FILE NAME`.
 
+A file of another repository, given by its path or as `@NAME`, is looked up in that one.
+
 ## Arguments and options
 
 {{options}}

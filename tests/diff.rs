@@ -650,9 +650,10 @@ fn paths_are_those_of_the_current_directory() {
     // A directory limits the change.
     assert_eq!(files(&repo.json(&["src"])).len(), 2);
     assert_eq!(files(&repo.json(&["src/deep", "--stat"])).len(), 1);
+    let outside = std::env::temp_dir().join("no such file");
     assert!(
-        repo.error(&["../outside"], 2)
-            .contains("outside of the repository")
+        repo.error(&[outside.to_str().unwrap()], 2)
+            .contains("no such file' is not in a git or jj repository")
     );
     assert!(
         repo.error(&["src", "name"], 2)

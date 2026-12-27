@@ -31,7 +31,7 @@ use crate::model::{Envelope, Error, ErrorCode};
 use crate::reader::{encoding_note, header_path, on_one_line, plural, truncation_note};
 use crate::resume::{command_line, json_args, operand, shell_word};
 use crate::similar;
-use crate::symbol::Name;
+use crate::symbol::{self, Name};
 use crate::syntax::Symbol;
 
 pub use self::vcs::Request;
@@ -230,6 +230,10 @@ pub fn diff(query: &Query, config: &Config) -> Result<Diff, NotFound> {
         None if differ.resolved.name.is_some() && !differ.changes.is_empty() => {
             Err(usage("a name can only be looked for in one file, not in a directory").into())
         }
+        None if differ.changes.is_empty() => {
+            differ.check_name()?;
+            Ok(differ.several()?)
+        }
         None => Ok(differ.several()?),
     }
 }
@@ -267,6 +271,25 @@ impl Differ<'_> {
         }
         self.set(changes);
         Ok(None)
+    }
+
+    /// In a file without changes, a name that nothing has is a mistake, such as
+    /// a revision that only another repository knows.
+    fn check_name(&self) -> Result<(), Error> {
+        let (Some(file), Some(name)) = (&self.resolved.file, &self.resolved.name) else {
+            return Ok(());
+        };
+        match symbol::symbol(file, name, None, self.config) {
+            Err(failed) if failed.error.code == ErrorCode::NotFound => Err(Error::new(
+                ErrorCode::NotFound,
+                format!(
+                    "'{}' has no changes, and no symbol '{name}'; {}",
+                    file.display(),
+                    self.resolved.revision_hint
+                ),
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// Reads the patches of these files and finds their symbols.
@@ -369,7 +392,7 @@ impl Differ<'_> {
 
     /// The path of a file as the output and the commands name it.
     fn shown_path(&self, path: &Path) -> PathBuf {
-        self.resolved.places.relative(path)
+        self.resolved.places.shown(path)
     }
 
     /// All files: whole if that fits, else an overview.

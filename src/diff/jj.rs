@@ -9,16 +9,18 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use super::patch::{self, FilePatch, Op};
-use super::vcs::{Change, Status, failure, in_calls, path_from_bytes, run, usage};
+use super::vcs::{Change, Found, Root, Status, failure, in_calls, path_from_bytes, run, usage};
+use crate::elsewhere::called_in;
 use crate::model::Error;
+use crate::resume::command_line;
 
 pub const ON_THE_SIDE: &str = "--no-integrate-operation";
 /// Told if jj refuses to look at the working copy.
 pub const STALE: &str = "jj has not taken in the last change of this repository, such as a commit \
-     made with git; run 'jj status' once, then repeat this command";
+     made with git";
 
 pub struct Jj {
-    root: PathBuf,
+    root: Root,
     /// The options that say what to compare.
     revisions: Vec<OsString>,
     /// The operation that recorded the working copy. Later calls look at the
@@ -27,9 +29,9 @@ pub struct Jj {
 }
 
 impl Jj {
-    pub fn new(root: &Path, revisions: Vec<OsString>) -> Self {
+    pub fn new(root: &Root, revisions: Vec<OsString>) -> Self {
         Self {
-            root: root.to_owned(),
+            root: root.clone(),
             revisions,
             operation: None,
         }
@@ -97,7 +99,7 @@ impl Jj {
         args.extend(filesets.iter().map(OsString::from));
         match run("jj", &args, &self.root) {
             Ok(output) => Ok((output.stdout, output.stderr)),
-            Err(failed) => Err(explained(failed.into())),
+            Err(failed) => Err(explained(failed.into(), &self.root)),
         }
     }
 
@@ -205,12 +207,21 @@ pub fn operation_in(notes: &str) -> Option<String> {
     is_id.then(|| id.to_owned())
 }
 
-pub fn explained(error: Error) -> Error {
+pub fn explained(error: Error, root: &Root) -> Error {
     if error.message.contains(ON_THE_SIDE) && error.message.contains("unexpected argument") {
         return failure("jj 0.41 or newer is needed: older ones cannot compare without recording");
     }
     if error.message.contains("working copy is stale") {
-        return failure(STALE);
+        // It has to be told where, if the caller is in another repository.
+        let is_here = Found::on_disk(&called_in()).is_some_and(|here| *here.root == **root);
+        let mut command: Vec<OsString> = vec!["jj".into(), "status".into()];
+        if !is_here {
+            command.splice(1..1, ["-R".into(), root.as_os_str().to_owned()]);
+        }
+        let command = command_line(&command).unwrap_or_default();
+        return failure(format!(
+            "{STALE}; run '{command}' once, then repeat this command"
+        ));
     }
     error
 }

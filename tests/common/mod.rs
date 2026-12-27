@@ -29,6 +29,8 @@ pub fn isolate(command: &mut Command) {
         "ARD_FALLBACK",
         "BASH_ENV",
         "GREP_OPTIONS",
+        "ASH_SESSION",
+        "CLAUDE_CODE_SESSION_ID",
     ] {
         command.env_remove(name);
     }

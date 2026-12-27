@@ -8,6 +8,7 @@ pub mod data;
 pub mod diff;
 pub mod digest;
 pub mod document;
+pub mod elsewhere;
 pub mod encoding;
 pub mod errors;
 pub mod feeder;
@@ -18,6 +19,7 @@ pub mod lookup;
 #[cfg(feature = "markdown")]
 pub mod markdown;
 pub mod model;
+pub mod names;
 pub mod outline;
 pub mod outlines;
 pub mod overview;

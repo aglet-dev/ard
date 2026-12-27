@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use super::Commit;
 use crate::diff::git;
 use crate::diff::jj::{ON_THE_SIDE, explained, operation_in};
-use crate::diff::vcs::{Failure, Found, Output, Places, call_with, failure, usage};
+use crate::diff::vcs::{Failure, Found, Output, Places, Root, call_with, usage};
 use crate::model::Error;
 
 /// Settings of the user that would change what git prints here, besides those
@@ -34,7 +34,7 @@ const AS_RECORDED: &str = "--ignore-working-copy";
 
 pub(crate) struct Repository {
     pub places: Places,
-    pub root: PathBuf,
+    pub root: Root,
     pub has_git: bool,
     pub has_jj: bool,
     /// Where jj keeps its commits, if git does not have them itself.
@@ -61,20 +61,16 @@ impl JjCommit {
 }
 
 impl Repository {
-    /// The one that the current directory belongs to.
-    pub fn here() -> Result<Self, Error> {
-        let cwd = std::env::current_dir()
-            .map_err(|error| failure(format!("cannot tell the current directory: {error}")))?;
-        let found = Found::above(&cwd)?;
-        Ok(Self {
-            places: Places::new(&found.root, &cwd),
+    pub fn new((found, places): (Found, Places)) -> Self {
+        Self {
+            places,
             root: found.root,
             has_git: found.has_git,
             has_jj: found.has_jj,
             store: OnceCell::new(),
             operation: RefCell::new(None),
             ignores_working_copy: false,
-        })
+        }
     }
 
     /// Runs git. The commits of jj are found in any case.
@@ -120,7 +116,7 @@ impl Repository {
         });
         all.extend(args.iter().map(OsString::from));
         let output = call_with("jj", &all, &self.root, &[])?.checked("jj");
-        let output = output.map_err(|failed| explained(failed.into()))?;
+        let output = output.map_err(|failed| explained(failed.into(), &self.root))?;
         let mut operation = self.operation.borrow_mut();
         if operation.is_none() && !self.ignores_working_copy {
             *operation = operation_in(&output.stderr);
@@ -226,13 +222,5 @@ impl Repository {
         let path = crate::diff::vcs::path_from_bytes(output.trim_ascii_end());
         let list = std::fs::read_to_string(self.root.join(path)).unwrap_or_default();
         list.lines().map(str::to_owned).collect()
-    }
-
-    /// The repository of a file in a submodule, or in another one inside of this.
-    pub fn is_elsewhere(&self, file: &Path) -> Option<PathBuf> {
-        let dirs = file.ancestors().skip(1);
-        let mut dirs = dirs.take_while(|dir| !dir.as_os_str().is_empty());
-        dirs.find(|dir| self.places.on_disk(dir).join(".git").exists())
-            .map(Path::to_owned)
     }
 }
