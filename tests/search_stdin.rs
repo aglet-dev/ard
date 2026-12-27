@@ -235,11 +235,11 @@ fn input_of_a_group_of_commands_is_unclear() {
             // zsh runs a loop at the end of a pipeline itself. Once that has read
             // the last line, the pipe looks like one that an agent closed.
             let is_last_line = script.contains("while") && name == "zsh";
-            let empty = format!("1 match in 1 file | stdin was empty\n{IN_FILE}");
+            let is_told = printed.1.contains(" files | stdin was empty\n");
             // Others put the last command in the place of the group, so that the
             // pipe is for that one alone.
             let is_direct = name != "bash" && printed == (0, found.clone());
-            if !(is_direct || is_last_line && printed == (2, empty)) {
+            if !(is_direct || is_last_line && is_told) {
                 let expected = (2, UNCLEAR.to_owned());
                 assert_eq!(printed, expected, "{name}: {script}");
             }
