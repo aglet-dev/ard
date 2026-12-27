@@ -20,6 +20,7 @@ use std::thread;
 use serde::Serialize;
 
 use self::git::{MODE_SUBMODULE, exists};
+use self::jj::STALE;
 use self::lines::{Hunk, LongLines, Selected};
 use self::patch::{FilePatch, Op};
 use self::touched::{Fate, Outlines, Touched, is_part, is_source};
@@ -195,6 +196,16 @@ struct Differ<'a> {
 }
 
 pub fn diff(query: &Query, config: &Config) -> Result<Diff, NotFound> {
+    compare(query, config).map_err(|mut failed| {
+        if failed.error.message.starts_with(STALE) {
+            failed.error.message +=
+                "; or compare what jj knows without that, with --ignore-working-copy";
+        }
+        failed
+    })
+}
+
+fn compare(query: &Query, config: &Config) -> Result<Diff, NotFound> {
     let resolved = query.request.resolve()?;
     if query.col.is_some() && resolved.file.is_none() {
         return Err(usage("--col needs the file that holds the line").into());

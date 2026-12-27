@@ -15,6 +15,8 @@ use crate::model::Error;
 use crate::resume::command_line;
 
 pub const ON_THE_SIDE: &str = "--no-integrate-operation";
+/// Makes jj take the working copy as it last recorded it.
+pub const AS_RECORDED: &str = "--ignore-working-copy";
 /// Told if jj refuses to look at the working copy.
 pub const STALE: &str = "jj has not taken in the last change of this repository, such as a commit \
      made with git";
@@ -23,16 +25,19 @@ pub struct Jj {
     root: Root,
     /// The options that say what to compare.
     revisions: Vec<OsString>,
+    /// Take the working copy as jj last recorded it, and write nothing at all.
+    ignores_working_copy: bool,
     /// The operation that recorded the working copy. Later calls look at the
     /// same state, and need not record it again.
     operation: Option<String>,
 }
 
 impl Jj {
-    pub fn new(root: &Root, revisions: Vec<OsString>) -> Self {
+    pub fn new(root: &Root, revisions: Vec<OsString>, ignores_working_copy: bool) -> Self {
         Self {
             root: root.clone(),
             revisions,
+            ignores_working_copy,
             operation: None,
         }
     }
@@ -45,7 +50,7 @@ impl Jj {
         let args = [
             "--no-pager",
             "--color=never",
-            "--ignore-working-copy",
+            AS_RECORDED,
             "log",
             "--no-graph",
             "--revisions=@-",
@@ -73,7 +78,7 @@ impl Jj {
         let args = [
             "--no-pager",
             "--color=never",
-            "--ignore-working-copy",
+            AS_RECORDED,
             "log",
             "--no-graph",
             "--revisions=@",
@@ -88,6 +93,7 @@ impl Jj {
     fn diff(&self, options: &[&str], filesets: &[String]) -> Result<(Vec<u8>, String), Error> {
         let mut args: Vec<OsString> = vec!["--no-pager".into(), "--color=never".into()];
         match &self.operation {
+            _ if self.ignores_working_copy => args.push(AS_RECORDED.into()),
             Some(operation) => args.push(format!("--at-operation={operation}").into()),
             None => args.push(ON_THE_SIDE.into()),
         }

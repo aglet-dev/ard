@@ -111,6 +111,15 @@ impl<T: Serialize> Envelope<T> {
         }
     }
 
+    /// The result is good as far as it goes, but `error` kept it from being whole.
+    pub fn incomplete(self, error: Option<Error>) -> Self {
+        Self {
+            ok: self.ok && error.is_none(),
+            error: error.or(self.error),
+            ..self
+        }
+    }
+
     /// Some parts of the result failed, and say so themselves.
     pub fn partly_failed(command: &'static str, data: T) -> Self {
         Self {

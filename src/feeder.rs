@@ -7,6 +7,11 @@
 //! cannot tell these apart, and to wait for it can take forever. Who made it
 //! can: a pipe that a shell made for this process is part of a pipeline, and one
 //! that the parent process has as its own standard input was only passed on.
+//!
+//! Where a shell made it for a loop, a function or a group of commands around
+//! this process, both can be meant: `make | { ard search x; }` wants the output,
+//! and `while read dir; do (cd $dir && ard search x); done` the directory. That
+//! is told as unclear, because either guess would look like a good answer.
 
 use std::io::{self, IsTerminal};
 use std::time::Duration;
@@ -15,9 +20,9 @@ use std::time::Duration;
 /// have input for a command write it at once.
 const PATIENCE: Duration = Duration::from_millis(250);
 
-/// Programs between this process and its parent to look at.
+/// Processes above this one to look at.
 #[cfg(unix)]
-const MAX_WRAPPERS: usize = 8;
+const MAX_ANCESTORS: usize = 16;
 
 /// They make a pipe or open a file for one command because someone wrote so.
 const SHELLS: [&str; 22] = [
@@ -58,6 +63,8 @@ pub enum Source {
     Stdin,
     /// The current directory.
     Directory(Option<Unread>),
+    /// Either could be meant, and the user has to say which.
+    Unclear,
 }
 
 /// Something that could be standard input was there, but is not used.
@@ -72,13 +79,21 @@ pub enum Unread {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(windows, allow(dead_code))]
 enum Feeder {
     /// A pipe of a shell, or a file that it opened, for this process.
     Shell,
     /// Another program started this process and holds the other end.
     Launcher,
-    /// The parent process had it before, and it may be meant for that one.
+    /// The parent process had it before, and it is meant for that one: the
+    /// script that a shell reads, or the input of some other program.
     Shared,
+    /// A shell made it for a loop, a function, a script or a group of commands,
+    /// and this process is a part of that.
+    Group,
+    /// A shell around this process has it too, and got it from a program that is
+    /// no shell. Most of these leave a pipe there without meaning anything.
+    Inherited,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,13 +120,29 @@ fn decide(
             // Whatever it was for, there is nothing to miss.
             State::Ended => None,
             // The options leave no doubt, unless a pipeline contradicts them.
-            State::Silent if asks_for_directory && feeder != Feeder::Shell => None,
+            State::Silent
+                if asks_for_directory && !matches!(feeder, Feeder::Shell | Feeder::Group) =>
+            {
+                None
+            }
             State::Silent => Some(Unread::Silent),
             State::Waiting => Some(Unread::Waiting),
         });
     }
-    if feeder == Feeder::Shell {
-        return Source::Stdin;
+    match feeder {
+        Feeder::Shell => return Source::Stdin,
+        // Not even that it is empty tells anything: the command in front may have
+        // printed nothing, or a loop may be at its last line.
+        Feeder::Group => return Source::Unclear,
+        Feeder::Inherited => {
+            // Without a wait, which every command of some agents would have.
+            return match state(Duration::ZERO) {
+                State::Waiting => Source::Unclear,
+                State::Ended => Source::Directory(Some(Unread::Empty)),
+                State::Silent => Source::Directory(Some(Unread::Silent)),
+            };
+        }
+        Feeder::Launcher | Feeder::Shared => {}
     }
     match state(PATIENCE) {
         State::Waiting => Source::Stdin,
@@ -125,6 +156,37 @@ fn is_shell(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
     SHELLS.contains(&name.trim_start_matches('-'))
+}
+
+/// Whether a shell with these arguments, the first being its own name, takes its
+/// commands from standard input, as in `curl … | sh`.
+#[cfg(unix)]
+fn reads_commands(args: &[Vec<u8>]) -> bool {
+    let mut args = args.iter().skip(1).map(Vec::as_slice);
+    while let Some(arg) = args.next() {
+        match arg {
+            b"--rcfile" | b"--init-file" => {
+                args.next();
+            }
+            b"-" | b"--" => return args.next().is_none(),
+            [b'-', b'-', ..] => {}
+            [b'-' | b'+', letters @ ..] => {
+                if arg[0] == b'-' && letters.contains(&b'c') {
+                    return false;
+                }
+                if arg[0] == b'-' && letters.contains(&b's') {
+                    return true;
+                }
+                // `-o pipefail`, also as in `-eo pipefail`.
+                if matches!(letters.last(), Some(b'o' | b'O')) {
+                    args.next();
+                }
+            }
+            // A script.
+            _ => return false,
+        }
+    }
+    true
 }
 
 #[cfg(unix)]
@@ -190,22 +252,86 @@ mod sys {
         Unknown,
     }
 
+    struct Process {
+        pid: i32,
+        parent: i32,
+        name: String,
+        args: Vec<Vec<u8>>,
+    }
+
+    impl Process {
+        fn find(pid: i32) -> Option<Self> {
+            let (name, parent) = process(pid)?;
+            let args = arguments(pid);
+            Some(Self {
+                pid,
+                parent,
+                name,
+                args,
+            })
+        }
+
+        /// The system may list a script under its own name.
+        fn is_shell(&self) -> bool {
+            let program = self.args.first().map(|name| String::from_utf8_lossy(name));
+            let program = program.as_deref().and_then(|name| name.rsplit('/').next());
+            is_shell(&self.name) || program.is_some_and(is_shell)
+        }
+    }
+
     fn feeder(own: &Metadata) -> Feeder {
         // SAFETY: has no conditions.
         let mut pid = unsafe { libc::getppid() };
-        for _ in 0..MAX_WRAPPERS {
+        // The last one that has the same input.
+        let mut shell: Option<Process> = None;
+        for _ in 0..MAX_ANCESTORS {
             // Without a parent, as for the first process in a container.
-            let Some((name, parent)) = process(pid) else {
-                return Feeder::Launcher;
+            let Some(process) = Process::find(pid) else {
+                return match shell {
+                    Some(shell) if reads_commands(&shell.args) => Feeder::Shared,
+                    Some(_) => Feeder::Inherited,
+                    None => Feeder::Launcher,
+                };
             };
+            // A shell that only made a copy of itself, as for each part of a
+            // pipeline, has the arguments of that shell, but not its input.
+            if let Some(shell) = &shell
+                && shell.args != process.args
+                && reads_commands(&shell.args)
+            {
+                return Feeder::Shared;
+            }
             match stdin_of(pid, own) {
-                Stdin::Same if WRAPPERS.contains(&name.as_str()) => pid = parent,
-                Stdin::Same => return Feeder::Shared,
-                Stdin::Other if is_shell(&name) => return Feeder::Shell,
-                Stdin::Other | Stdin::Unknown => return Feeder::Launcher,
+                Stdin::Same => {
+                    pid = process.parent;
+                    if process.is_shell() {
+                        shell = Some(process);
+                    } else if !WRAPPERS.contains(&process.name.as_str()) {
+                        return Feeder::Shared;
+                    }
+                }
+                Stdin::Other if process.is_shell() => {
+                    return shell.map_or(Feeder::Shell, |_| Feeder::Group);
+                }
+                Stdin::Other | Stdin::Unknown => {
+                    return match shell {
+                        // Some shells run the last part of a pipeline themselves.
+                        Some(shell) if feeds(&shell, own) => Feeder::Group,
+                        Some(_) => Feeder::Inherited,
+                        None => Feeder::Launcher,
+                    };
+                }
             }
         }
         Feeder::Shared
+    }
+
+    /// Whether a child of this shell writes into the pipe.
+    fn feeds(shell: &Process, own: &Metadata) -> bool {
+        own.file_type().is_fifo()
+            && children(shell.pid)
+                .into_iter()
+                .any(|child| writes_into(child, own))
     }
 
     /// Name and parent of a process.
@@ -218,6 +344,33 @@ mod sys {
         let (_, name) = start.split_once('(')?;
         let parent = rest.split_whitespace().nth(1)?.parse().ok()?;
         Some((name.to_owned(), parent))
+    }
+
+    /// Empty if they cannot be read, or if the process has ended.
+    #[cfg(not(target_os = "macos"))]
+    fn arguments(pid: i32) -> Vec<Vec<u8>> {
+        let line = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        let line = line.strip_suffix(b"\0").unwrap_or(&line);
+        if line.is_empty() {
+            return Vec::new();
+        }
+        line.split(|byte| *byte == 0).map(<[u8]>::to_vec).collect()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn children(pid: i32) -> Vec<i32> {
+        let list = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"));
+        let list = list.unwrap_or_default();
+        let pids = list.split_whitespace();
+        pids.filter_map(|pid| pid.parse().ok()).collect()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn writes_into(pid: i32, own: &Metadata) -> bool {
+        use std::os::unix::fs::MetadataExt;
+
+        let its = std::fs::metadata(format!("/proc/{pid}/fd/1"));
+        its.is_ok_and(|its| (its.dev(), its.ino()) == (own.dev(), own.ino()))
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -250,13 +403,108 @@ mod sys {
     }
 
     #[cfg(target_os = "macos")]
+    fn arguments(pid: i32) -> Vec<Vec<u8>> {
+        let ask = |name: &mut [libc::c_int], target: *mut libc::c_void, size: &mut usize| {
+            let count = name.len() as libc::c_uint;
+            // SAFETY: the target has the size given.
+            let result = unsafe {
+                libc::sysctl(
+                    name.as_mut_ptr(),
+                    count,
+                    target,
+                    size,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            result == 0
+        };
+        let mut limit: libc::c_int = 0;
+        let mut size = size_of::<libc::c_int>();
+        let mut name = [libc::CTL_KERN, libc::KERN_ARGMAX];
+        if !ask(&mut name, (&raw mut limit).cast(), &mut size) {
+            return Vec::new();
+        }
+        let mut buffer = vec![0_u8; usize::try_from(limit).unwrap_or_default()];
+        let mut size = buffer.len();
+        let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+        if !ask(&mut name, buffer.as_mut_ptr().cast(), &mut size) {
+            return Vec::new();
+        }
+        buffer.truncate(size);
+        // The number of arguments, the path of the program, NULs up to a
+        // multiple of eight, then the arguments and the variables.
+        let Some((count, rest)) = buffer.split_first_chunk() else {
+            return Vec::new();
+        };
+        let count = usize::try_from(i32::from_ne_bytes(*count)).unwrap_or_default();
+        let path = rest
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(rest.len());
+        let rest = &rest[path..];
+        let start = rest.iter().position(|byte| *byte != 0);
+        let rest = &rest[start.unwrap_or(rest.len())..];
+        let args = rest.split(|byte| *byte == 0).take(count);
+        args.map(<[u8]>::to_vec).collect()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn children(pid: i32) -> Vec<i32> {
+        let mut pids = [0_i32; 512];
+        let size = size_of_val(&pids) as i32;
+        // SAFETY: the buffer has the size given.
+        let count = unsafe { libc::proc_listchildpids(pid, pids.as_mut_ptr().cast(), size) };
+        let count = usize::try_from(count).unwrap_or_default();
+        // Whether this counts numbers or bytes is not documented.
+        let found = pids.iter().take(count);
+        found.copied().filter(|pid| *pid > 0).collect()
+    }
+
+    /// From <sys/proc_info.h>. What the kernel tells about any descriptor starts
+    /// with `proc_fileinfo` (24 bytes) and `vinfo_stat` (136 bytes).
+    #[cfg(target_os = "macos")]
+    const IDENTITY: usize = 24 + 136;
+    #[cfg(target_os = "macos")]
+    const PIPE: i32 = 6;
+
+    #[cfg(target_os = "macos")]
+    fn descriptor(pid: i32, fd: i32, flavor: i32) -> io::Result<[u8; 2048]> {
+        let mut buffer = [0_u8; 2048];
+        let size = buffer.len() as i32;
+        // SAFETY: the buffer has the size given, which is enough for what is told
+        // about a file, a pipe or a socket.
+        let length =
+            unsafe { libc::proc_pidfdinfo(pid, fd, flavor, buffer.as_mut_ptr().cast(), size) };
+        if length <= 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(buffer)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn number(buffer: &[u8], at: usize) -> u64 {
+        let bytes = buffer[at..].first_chunk().copied();
+        u64::from_ne_bytes(bytes.unwrap_or_default())
+    }
+
+    /// The two ends of a pipe are told apart, and each names the other.
+    #[cfg(target_os = "macos")]
+    fn writes_into(pid: i32, _: &Metadata) -> bool {
+        // SAFETY: has no conditions.
+        let own = descriptor(unsafe { libc::getpid() }, 0, PIPE);
+        let its = descriptor(pid, 1, PIPE);
+        let (Ok(own), Ok(its)) = (own, its) else {
+            return false;
+        };
+        let end = number(&own, IDENTITY);
+        end != 0 && number(&its, IDENTITY + 8) == end
+    }
+
+    #[cfg(target_os = "macos")]
     fn stdin_of(pid: i32, own: &Metadata) -> Stdin {
-        // From <sys/proc_info.h>. What the kernel tells about any descriptor
-        // starts with `proc_fileinfo` (24 bytes) and `vinfo_stat` (136 bytes).
         const VNODE: i32 = 1;
         const SOCKET: i32 = 3;
-        const PIPE: i32 = 6;
-        const IDENTITY: usize = 24 + 136;
         let kind = own.file_type();
         let flavor = if kind.is_fifo() {
             PIPE
@@ -265,24 +513,12 @@ mod sys {
         } else {
             VNODE
         };
-        let identity = |pid: i32| {
-            let mut buffer = [0_u8; 2048];
-            let size = buffer.len() as i32;
-            // SAFETY: the buffer has the size given, which is enough for each
-            // of these structures.
-            let length =
-                unsafe { libc::proc_pidfdinfo(pid, 0, flavor, buffer.as_mut_ptr().cast(), size) };
-            if length <= 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let number = |at: usize| {
-                let bytes = buffer[at..].first_chunk().copied();
-                u64::from_ne_bytes(bytes.unwrap_or_default())
-            };
+        let identity = |pid: i32| -> io::Result<(u32, u64)> {
+            let buffer = descriptor(pid, 0, flavor)?;
             // `vst_dev` and `vst_ino`, or `pipe_handle`, or `soi_so`.
             Ok(match flavor {
-                VNODE => (number(24) as u32, number(32)),
-                _ => (0, number(IDENTITY)),
+                VNODE => (number(&buffer, 24) as u32, number(&buffer, 32)),
+                _ => (0, number(&buffer, IDENTITY)),
             })
         };
         // SAFETY: has no conditions.
@@ -451,7 +687,7 @@ mod tests {
 
     #[test]
     fn only_what_is_meant_for_this_process_is_read() {
-        use Source::{Directory, Stdin};
+        use Source::{Directory, Stdin, Unclear};
         let table = [
             // A pipeline, however long the command in front of it takes.
             (Feeder::Shell, State::Waiting, Stdin),
@@ -479,6 +715,20 @@ mod tests {
                 Directory(Some(Unread::Silent)),
             ),
             (Feeder::Shared, State::Ended, Directory(None)),
+            (Feeder::Group, State::Waiting, Unclear),
+            (Feeder::Group, State::Silent, Unclear),
+            (Feeder::Group, State::Ended, Unclear),
+            (Feeder::Inherited, State::Waiting, Unclear),
+            (
+                Feeder::Inherited,
+                State::Silent,
+                Directory(Some(Unread::Silent)),
+            ),
+            (
+                Feeder::Inherited,
+                State::Ended,
+                Directory(Some(Unread::Empty)),
+            ),
         ];
         for (feeder, state, expected) in table {
             let found = decide(feeder, false, |_| state);
@@ -486,7 +736,7 @@ mod tests {
             let found = decide(feeder, true, |_| state);
             let unread = match (feeder, state) {
                 (_, State::Waiting) => Some(Unread::Waiting),
-                (Feeder::Shell, State::Silent) => Some(Unread::Silent),
+                (Feeder::Shell | Feeder::Group, State::Silent) => Some(Unread::Silent),
                 _ => None,
             };
             assert_eq!(found, Directory(unread), "{feeder:?} {state:?}");
@@ -500,6 +750,38 @@ mod tests {
         }
         for name in ["node", "python3", "ssh", "bashful", "", "sshd-session"] {
             assert!(!is_shell(name), "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_reads_commands_unless_it_got_some() {
+        let reads = |line: &str| {
+            let args = line.split(' ').map(|arg| arg.as_bytes().to_vec());
+            reads_commands(&args.collect::<Vec<_>>())
+        };
+        for line in [
+            "bash",
+            "-zsh",
+            "bash -s",
+            "bash -s -- a b",
+            "sh -e -",
+            "bash -eo pipefail",
+            "bash --norc --rcfile file -i",
+            "bash +o posix -x",
+        ] {
+            assert!(reads(line), "{line}");
+        }
+        for line in [
+            "bash -c x",
+            "bash -lc x",
+            "bash -eo pipefail -c x",
+            "sh script.sh",
+            "bash -x script.sh -s",
+            "bash -o pipefail script.sh",
+            "bash -- script.sh",
+        ] {
+            assert!(!reads(line), "{line}");
         }
     }
 }

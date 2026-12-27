@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use super::git::Git;
-use super::jj::Jj;
+use super::jj::{AS_RECORDED, Jj};
 use super::patch::FilePatch;
 use crate::lookup::is_name_before_file;
 use crate::model::{Error, ErrorCode};
@@ -68,6 +68,8 @@ pub struct Request {
     pub revisions: Option<String>,
     pub from: Option<String>,
     pub to: Option<String>,
+    /// In jj, take the working copy as it was last recorded.
+    pub ignore_working_copy: bool,
 }
 
 pub enum Source {
@@ -148,6 +150,12 @@ impl Request {
             }
             return self.with_jj(&found, places);
         }
+        if self.ignore_working_copy && !found.has_jj {
+            return Err(usage(
+                "--ignore-working-copy is for jj, which records the working copy, and this is a \
+                 git repository",
+            ));
+        }
         if !found.has_git {
             if self.is_staged {
                 return Err(usage(
@@ -170,15 +178,24 @@ impl Request {
         option("-r", &self.revisions);
         option("--from", &self.from);
         option("--to", &self.to);
+        let ignores_working_copy = self.ignore_working_copy;
+        let jj = Jj::new(&found.root, options.clone(), ignores_working_copy);
+        let working_copy = match ignores_working_copy {
+            true => "changes in @, as jj last recorded it",
+            false => "changes in @, the working copy",
+        };
         let side = |given: &Option<String>| given.clone().unwrap_or_else(|| "@".to_owned());
         let title = match &self.revisions {
             Some(revisions) => format!("changes in {revisions}"),
-            None if options.is_empty() => "changes in @, the working copy".to_owned(),
+            None if options.is_empty() => working_copy.to_owned(),
             None => format!("{} to {}", side(&self.from), side(&self.to)),
         };
+        if ignores_working_copy {
+            options.push(AS_RECORDED.into());
+        }
         let (file, name) = file_and_name(self.args.iter().chain(&self.operands))?;
         Ok(Resolved {
-            source: Source::Jj(Jj::new(&found.root, options.clone())),
+            source: Source::Jj(jj),
             places,
             title,
             options,
@@ -226,6 +243,18 @@ impl Request {
                 "--staged compares what is staged with one commit, HEAD by default",
             ));
         }
+        if self.ignore_working_copy {
+            if revisions.is_empty() && !self.is_staged {
+                return self.with_jj(found, places);
+            }
+            if !is_range && revisions.len() < 2 {
+                return Err(usage(
+                    "revisions of git are compared with the files as they are, unless there are \
+                     two; with --ignore-working-copy, give revisions of jj with -r, or with \
+                     --from and --to",
+                ));
+            }
+        }
         let (file, name) = file_and_name(rest.iter().chain(&self.operands))?;
 
         let text = |revision: &OsString| revision.to_string_lossy().into_owned();
@@ -241,7 +270,7 @@ impl Request {
         if found.has_jj && revisions.is_empty() && !self.is_staged {
             // Git knows only the first parent of the working copy, and has no
             // conflicts in commits.
-            let recorded = Jj::new(&found.root, Vec::new())
+            let recorded = Jj::new(&found.root, Vec::new(), true)
                 .parents()
                 .unwrap_or_default();
             let (first, needs_jj) = recorded;

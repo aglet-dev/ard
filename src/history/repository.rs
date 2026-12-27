@@ -4,13 +4,13 @@
 //! What jj alone knows are its revisions, and the names it has for commits.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use super::Commit;
 use crate::diff::git;
-use crate::diff::jj::{ON_THE_SIDE, explained, operation_in};
+use crate::diff::jj::{AS_RECORDED, ON_THE_SIDE, explained, operation_in};
 use crate::diff::vcs::{Failure, Found, Output, Places, Root, call_with, usage};
 use crate::model::Error;
 
@@ -29,8 +29,8 @@ const SETTINGS: [&str; 7] = [
 /// Characters of a name that is no longer than it has to be.
 const SHORT_CHANGE: usize = 8;
 pub(crate) const SHORT_COMMIT: usize = 12;
-/// Makes jj take the working copy as it last recorded it.
-const AS_RECORDED: &str = "--ignore-working-copy";
+/// Full commit ids in one call. Windows allows 32,767 characters.
+const MAX_IDS: usize = 400;
 
 pub(crate) struct Repository {
     pub places: Places,
@@ -132,6 +132,54 @@ impl Repository {
         )
     }
 
+    /// Adds the changes of jj to commits that git named. They are of use, but not
+    /// needed: without jj, or for a commit that it has not seen, there are none.
+    pub fn add_changes<'a>(&self, commits: impl Iterator<Item = &'a mut Commit>) {
+        let mut commits: Vec<&mut Commit> = commits.collect();
+        if !self.has_jj {
+            return;
+        }
+        let template = format!(
+            "if(divergent || hidden, \"\", commit_id ++ \" \" \
+             ++ change_id.shortest({SHORT_CHANGE}) ++ \"\\n\")"
+        );
+        for group in commits.chunks_mut(MAX_IDS) {
+            let Ok(output) = self.as_recorded(group, &template) else {
+                return;
+            };
+            let known: HashMap<&str, &str> = output
+                .lines()
+                .filter_map(|line| line.split_once(' '))
+                .collect();
+            for commit in group {
+                let change = known.get(commit.commit.as_str());
+                commit.change = change.map(|change| (*change).to_owned());
+            }
+        }
+    }
+
+    /// What jj prints of those commits that it has recorded. Writes nothing.
+    fn as_recorded(&self, commits: &[&mut Commit], template: &str) -> Result<String, Error> {
+        let ids: Vec<String> = commits
+            .iter()
+            .map(|commit| format!("present({})", commit.commit))
+            .collect();
+        let revset = ids.join("|");
+        let args = [
+            "--no-pager",
+            "--color=never",
+            AS_RECORDED,
+            "log",
+            "--no-graph",
+            "-r",
+            &revset,
+            "-T",
+            template,
+        ];
+        let output = call_with("jj", &args, &self.root, &[])?.checked("jj")?;
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
     /// The commits of a revset, newest first.
     pub fn jj_commits(&self, revset: &str) -> Result<Vec<JjCommit>, Error> {
         let template = format!("commit_id ++ \" \" ++ {} ++ \"\\n\"", Self::name_template());
@@ -161,26 +209,8 @@ impl Repository {
         if self.ignores_working_copy || !may_be {
             return Ok(());
         }
-        for group in commits.chunks_mut(400) {
-            let ids: Vec<String> = group
-                .iter()
-                .map(|commit| format!("present({})", commit.commit))
-                .collect();
-            let revset = ids.join("|");
-            let template = "commit_id ++ \"\\n\"";
-            let args = [
-                "--no-pager",
-                "--color=never",
-                AS_RECORDED,
-                "log",
-                "--no-graph",
-                "-r",
-                &revset,
-                "-T",
-                template,
-            ];
-            let output = call_with("jj", &args, &self.root, &[])?.checked("jj")?;
-            let output = String::from_utf8_lossy(&output.stdout);
+        for group in commits.chunks_mut(MAX_IDS) {
+            let output = self.as_recorded(group, "commit_id ++ \"\\n\"")?;
             let recorded: HashSet<&str> = output.lines().collect();
             for commit in group {
                 commit.recorded = recorded.contains(commit.commit.as_str());

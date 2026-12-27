@@ -13,7 +13,7 @@ use super::tally::{Found, Tally};
 use super::{Query, after_saving, scan};
 use crate::config::{Config, Overrides};
 use crate::encoding::TextEncoding;
-use crate::model::Envelope;
+use crate::model::{Envelope, Error, ErrorCode};
 use crate::reader::{line_range, plural, truncation_note};
 use crate::resume::{command_line, json_args};
 
@@ -170,6 +170,13 @@ impl Found for Files {
 }
 
 impl FilesResult {
+    /// What could not be searched, if there is something. The matches may then not
+    /// be all there are.
+    pub fn unreadable(&self) -> Option<Error> {
+        let note = self.unreadable_note.clone()?;
+        Some(Error::new(ErrorCode::Io, note))
+    }
+
     /// The arguments of the search for the files after these.
     fn next_search(&self, limits: &Overrides) -> Vec<OsString> {
         let next = Query {
@@ -196,9 +203,6 @@ impl FilesResult {
                 writeln!(out, "next: {command}")
             };
         }
-        if let Some(note) = &self.unreadable_note {
-            let _ = writeln!(out, "{note}");
-        }
         if let Some(hint) = self.query.unread_hint() {
             let _ = writeln!(out, "{hint}");
         }
@@ -207,7 +211,8 @@ impl FilesResult {
 
     pub fn to_envelope(self, limits: &Overrides) -> Envelope<FilesData> {
         let next = self.data.more.then(|| self.next_search(limits));
-        let envelope = Envelope::success("search", self.data);
+        let error = self.unreadable();
+        let envelope = Envelope::success("search", self.data).incomplete(error);
         match next {
             Some(_) if self.query.reads_stdin() => envelope.truncated(None),
             Some(args) => envelope.truncated(json_args(&args)),

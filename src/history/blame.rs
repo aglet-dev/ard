@@ -326,6 +326,8 @@ impl Subject {
         if self.jj.is_some() {
             self.repository.name_by_jj(&mut commits, None)?;
             self.repository.mark_unrecorded(commits.iter_mut())?;
+        } else {
+            self.repository.add_changes(commits.iter_mut());
         }
         let by_id = commits.into_iter();
         Ok(by_id

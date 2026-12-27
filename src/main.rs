@@ -556,6 +556,10 @@ struct DiffArgs {
     #[arg(long, value_name = "REVSET")]
     to: Option<String>,
 
+    /// In jj, do not look at the files of the working copy, and take it as last recorded
+    #[arg(long, conflicts_with = "staged")]
+    ignore_working_copy: bool,
+
     /// Print an overview, even if the whole change is short or in one file
     #[arg(long)]
     stat: bool,
@@ -580,6 +584,7 @@ impl DiffArgs {
                 revisions: self.revisions.clone(),
                 from: self.from.clone(),
                 to: self.to.clone(),
+                ignore_working_copy: self.ignore_working_copy,
             },
             stat: self.stat,
             skip: self.skip,
@@ -613,10 +618,12 @@ impl SearchArgs {
             }
         }
         let mut unread = None;
+        let mut is_unclear = false;
         if paths.is_empty() {
             match feeder::choose(self.asks_for_directory()) {
                 Source::Stdin => paths.push(search::STDIN.into()),
                 Source::Directory(what) => unread = what,
+                Source::Unclear => is_unclear = true,
             }
         }
         for path in &mut paths {
@@ -649,7 +656,7 @@ impl SearchArgs {
             [one] => (one.clone(), self.fixed),
             _ => (search::any_of(&patterns, self.fixed), false),
         };
-        Ok(Query {
+        let query = Query {
             pattern,
             paths,
             globs: Globs::new(self.globs.clone())?.with_types(&self.types, &self.types_not)?,
@@ -670,7 +677,11 @@ impl SearchArgs {
             max_depth: self.max_depth,
             unread,
             piped: None,
-        })
+        };
+        match is_unclear {
+            true => Err(query.unclear_source()),
+            false => Ok(query),
+        }
     }
 
     /// Options that have no meaning for standard input.
@@ -885,6 +896,7 @@ fn run(cli: &Cli, name: Option<&'static str>) -> Result<Output, Failure> {
     }
     let output = match &cli.command {
         Command::Read(args) => print_places(cli, args),
+        Command::Search(args) => print_matches(cli, args),
         Command::Outline {
             paths,
             skip,
@@ -946,6 +958,40 @@ fn print_places(cli: &Cli, args: &ReadArgs) -> Result<Output, Error> {
         } else {
             readings.to_text(&limits)
         }
+    }))
+}
+
+/// Files that cannot be read do not keep the others from being searched, but the
+/// exit code tells that something is missing, as in grep and ripgrep.
+fn print_matches(cli: &Cli, args: &SearchArgs) -> Result<Output, Error> {
+    let limits = Overrides {
+        max_matches: args.max_matches,
+        ..cli.limits()
+    };
+    let env = |name: &str| std::env::var_os(name);
+    let config = Config::resolve(&limits, OnInvalid::Reject, env)?;
+    let query = args.query()?;
+    if query.listing.is_some() {
+        let result = search::list(&query, args.max_matches, &config)?;
+        let errors = result
+            .unreadable()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        return Ok(Output::of_several(cli, errors, || match cli.json {
+            true => result.to_envelope(&limits).to_json(),
+            false => result.to_text(&limits),
+        }));
+    }
+    let result = search::search(&query, &config)?;
+    let errors = result
+        .unreadable()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    Ok(Output::of_several(cli, errors, || match cli.json {
+        true => result.to_envelope(&limits).to_json(),
+        false => result.to_text(&limits),
     }))
 }
 
@@ -1222,32 +1268,10 @@ fn answer(cli: &Cli) -> Result<Vec<u8>, Error> {
         Command::Read(_)
         | Command::Outline { .. }
         | Command::Symbol { .. }
+        | Command::Search(_)
         | Command::Diff(_)
         | Command::Log(_)
         | Command::Blame(_) => unreachable!("run() handles it"),
-        Command::Search(args) => {
-            let limits = Overrides {
-                max_matches: args.max_matches,
-                ..limits
-            };
-            let env = |name: &str| std::env::var_os(name);
-            let config = Config::resolve(&limits, OnInvalid::Reject, env)?;
-            let query = args.query()?;
-            if query.listing.is_some() {
-                let result = search::list(&query, args.max_matches, &config)?;
-                return Ok(if cli.json {
-                    json_line(&result.to_envelope(&limits))
-                } else {
-                    result.to_text(&limits).into()
-                });
-            }
-            let result = search::search(&query, &config)?;
-            Ok(if cli.json {
-                json_line(&result.to_envelope(&limits))
-            } else {
-                result.to_text(&limits).into()
-            })
-        }
         Command::Bind { name, dir, force } => {
             let (Some(name), Some(dir)) = (name, dir) else {
                 let all = names::all()?;

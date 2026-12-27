@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use common::{ard, directory, isolate, text};
 use serde_json::{Value, json};
-use shell::bash;
+use shell::{bash, shells};
 
 /// A directory with one file that has a match.
 fn project(name: &str) -> PathBuf {
@@ -157,12 +157,18 @@ fn input_of_a_program_that_is_no_shell_is_searched() {
     assert_eq!(result(&output), (0, expected));
 }
 
-/// What a shell got as its own input can be a script, or the list of a loop.
+/// Told where it cannot be known whether the input is meant.
+const UNCLEAR: &str = "error: unclear what to search: standard input also belongs to the loop, \
+                       function, script or other shell code around this command\n\
+                       to search what is left of that input: ard search 15 -\n\
+                       to search the current directory: ard search 15 .\n";
+
+/// A program may have given it to a shell for something else.
 #[test]
-fn what_the_parent_process_reads_is_left_to_it() {
+fn what_the_parent_process_has_is_not_taken() {
     let dir = project("shared");
     let unread = format!("1 match in 1 file | stdin not read\n{IN_FILE}");
-    let script = "\"$ARD\" search 15; cat";
+    let script = "\"$ARD\" search 15 2>&1; cat";
     let (reader, writer) = filled(b"the rest\n");
     drop(writer);
     let mut command = run_in_bash(&dir, script);
@@ -170,41 +176,131 @@ fn what_the_parent_process_reads_is_left_to_it() {
     let (code, printed) = result(&output);
     // On Windows, it cannot be told whether something is in the pipe of a
     // program that Git Bash passes on, but it is not read either.
+    let expected = if cfg!(windows) { &unread } else { UNCLEAR };
     let printed = printed.replace(HINT, "");
-    assert_eq!((code, printed), (0, format!("{unread}the rest\n")));
+    assert_eq!((code, printed), (0, format!("{expected}the rest\n")));
 
+    // Agents leave a pipe that nobody writes to, or that was closed.
     let (reader, writer) = pipe().unwrap();
-    let mut command = run_in_bash(&dir, "\"$ARD\" search 15; true");
-    let output = command.stdin(reader).output().unwrap();
+    let search = || {
+        let mut command = run_in_bash(&dir, "cd . && \"$ARD\" search 15; exit $?");
+        let output = command.stdin(reader.try_clone().unwrap()).output();
+        result(&output.unwrap())
+    };
+    let start = Instant::now();
+    assert_eq!(search(), (0, unread));
+    assert!(start.elapsed() < Duration::from_secs(5));
     drop(writer);
-    assert_eq!(result(&output), (0, unread));
+    let (code, printed) = search();
+    let printed = printed.replace(" | stdin was empty", "");
+    assert_eq!(
+        (code, printed),
+        (0, format!("1 match in 1 file\n{IN_FILE}"))
+    );
 }
 
+/// A search of the directory would look like an answer about the input.
 #[cfg(unix)]
 #[test]
-fn loops_and_scripts_go_on_as_before() {
-    let dir = project("loops");
-    let unread = format!("1 match in 1 file | stdin not read\n{IN_FILE}{HINT}");
-    let plain = format!("1 match in 1 file\n{IN_FILE}");
-    for (script, expected) in [
-        (
-            "printf 'a\\nb\\n' | while read name; do \"$ARD\" search 15; done",
-            // After the last line, nothing is left that could be missed.
-            format!("{unread}{plain}"),
-        ),
-        (
-            "printf 'a\\nb\\n' > list; while read name; do \"$ARD\" search 15; done < list",
-            format!("{unread}{plain}"),
-        ),
-        (
-            "printf '\"$ARD\" search 15\\necho done\\n' | bash",
-            format!("{unread}done\n"),
-        ),
-    ] {
-        let output = run_in_bash(&dir, script).output().unwrap();
-        assert_eq!(result(&output), (0, expected), "{script}");
-        let _ = fs::remove_file(dir.join("list"));
+fn input_of_a_group_of_commands_is_unclear() {
+    let dir = project("groups");
+    fs::write(dir.join("list"), "x 15\n").unwrap();
+    fs::write(dir.join("search.sh"), "\"$ARD\" search 15\n").unwrap();
+    let search = "\"$ARD\" search 15";
+    let found = "1 match in stdin\n1:\tx 15\n".to_owned();
+    let mut names = Vec::new();
+    let shells = shells();
+    for shell in shells.iter().filter(|shell| shell.options == "-c") {
+        let name = shell.program.file_name().unwrap().to_str().unwrap();
+        names.push(name);
+        let run = |script: &str| {
+            let mut command = Command::new(&shell.program);
+            isolate(&mut command);
+            command.env("ARD", env!("CARGO_BIN_EXE_ard"));
+            command.arg("-c").arg(script).current_dir(&dir);
+            result(&command.stdin(Stdio::null()).output().unwrap())
+        };
+        for script in [
+            format!("echo x 15 | {{ {search}; }}"),
+            format!("echo x 15 | if true; then {search}; fi"),
+            format!("echo x 15 | while read name; do {search}; done; exit 2"),
+            format!("look() {{ {search}; }}; echo x 15 | look"),
+            format!("echo x 15 | (cd .; {search}; exit $?)"),
+            format!("(sleep 1; echo x 15) | {{ {search}; }}"),
+            format!("(sleep 1; echo x 15) | {{ (cd .; {search}; exit $?); }}"),
+            format!("echo x 15 | {name} search.sh"),
+            format!("{{ {search}; }} < list"),
+        ] {
+            let printed = run(&script);
+            // zsh runs a loop at the end of a pipeline itself. Once that has read
+            // the last line, the pipe looks like one that an agent closed.
+            let is_last_line = script.contains("while") && name == "zsh";
+            let empty = format!("1 match in 1 file | stdin was empty\n{IN_FILE}");
+            // Others put the last command in the place of the group, so that the
+            // pipe is for that one alone.
+            let is_direct = name != "bash" && printed == (0, found.clone());
+            if !(is_direct || is_last_line && printed == (2, empty)) {
+                let expected = (2, UNCLEAR.to_owned());
+                assert_eq!(printed, expected, "{name}: {script}");
+            }
+        }
+        // Said clearly, it is done.
+        for script in [
+            format!("echo x 15 | {{ {search} -; }}"),
+            format!("echo x 15 | if true; then {search} -; fi"),
+        ] {
+            assert_eq!(run(&script), (0, found.clone()), "{name}: {script}");
+        }
+        let script = format!("echo x 15 | {{ {search} .; }}");
+        let plain = format!("1 match in 1 file\n{IN_FILE}");
+        fs::remove_file(dir.join("list")).unwrap();
+        fs::remove_file(dir.join("search.sh")).unwrap();
+        assert_eq!(run(&script), (0, plain), "{name}: {script}");
+        let script = format!("echo x 15 | {{ {search} -r; }}");
+        let unread = format!("1 match in 1 file | stdin not read\n{IN_FILE}{HINT}");
+        assert_eq!(run(&script), (0, unread), "{name}: {script}");
+        fs::write(dir.join("list"), "x 15\n").unwrap();
+        fs::write(dir.join("search.sh"), "\"$ARD\" search 15\n").unwrap();
     }
+    eprintln!("tested with {names:?}");
+}
+
+/// The script goes on, and none of its lines is taken for input.
+#[cfg(unix)]
+#[test]
+fn a_script_that_a_shell_reads_searches_the_directory() {
+    let dir = project("scripts");
+    let unread = format!("1 match in 1 file | stdin not read\n{IN_FILE}{HINT}");
+    for shell in ["bash", "bash -s", "bash -e -o pipefail"] {
+        for search in ["\"$ARD\" search 15", "(cd .; \"$ARD\" search 15)"] {
+            let script = format!("printf '%s\\n' '{search}' 'echo done' | {shell}");
+            let output = run_in_bash(&dir, &script).output().unwrap();
+            let expected = format!("{unread}done\n");
+            assert_eq!(result(&output), (0, expected), "{script}");
+        }
+        // A pipeline inside of it is one like any other.
+        let inner = "echo x 15 | { \"$ARD\" search 15; }; echo done";
+        let script = format!("printf '%s\\n' '{inner}' | {shell} 2>&1");
+        let output = run_in_bash(&dir, &script).output().unwrap();
+        let is_told = result(&output).1.starts_with(UNCLEAR);
+        assert!(is_told, "{script}: {:?}", result(&output));
+    }
+}
+
+/// The system may list the shell that runs it as `check.sh`.
+#[cfg(unix)]
+#[test]
+fn a_pipeline_in_an_executable_script_is_one_as_well() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = project("executable");
+    let path = dir.join("check.sh");
+    let script = "#!/bin/sh\n(sleep 1; echo x 15) | \"$ARD\" search 15\n";
+    fs::write(&path, script).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = run_in_bash(&dir, "./check.sh").output().unwrap();
+    let expected = "1 match in stdin\n1:\tx 15\n".to_owned();
+    assert_eq!(result(&output), (0, expected));
 }
 
 /// `timeout` passes its input on to one command.

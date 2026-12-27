@@ -1148,10 +1148,28 @@ fn jj_commits_are_told_with_their_changes() {
             assert_eq!(log.matches(&told).count(), 1, "{args:?}: {log}");
         }
         let blame = repo.ard(&["blame", "-r", "@-", "a.rs"]);
-        // In a repository of both, a file is blamed by git where it can be.
-        assert!(blame.contains(&commit[..7]), "{blame}");
-        if option == "--no-colocate" {
-            assert_eq!(blame.matches(&told).count(), 1, "{blame}");
+        // In a repository of both, a file is blamed by git where it can be, and
+        // jj adds what it calls the commit.
+        let by_git = format!("{change} {} ", &commit[..7]);
+        let is_shared = option == "--colocate";
+        let expected = if is_shared { &by_git } else { &told };
+        assert_eq!(blame.matches(expected).count(), 1, "{blame}");
+        if is_shared {
+            for args in [
+                &["log"][..],
+                &["log", "a.rs"],
+                &["log", "a.rs", "a"],
+                &["log", "HEAD~1..HEAD"],
+                &["log", "--full"],
+                &["blame", "a.rs"],
+            ] {
+                let shown = repo.ard(args);
+                assert_eq!(shown.matches(&by_git).count(), 1, "{args:?}: {shown}");
+            }
+            let json = repo.json(&["log"]);
+            let first = &json["data"]["commits"][0];
+            assert_eq!(first["change"], change.as_str());
+            assert_eq!(first["name"], commit[..7]);
         }
         // Either name can be used again.
         for name in [&change, &commit] {
@@ -1231,6 +1249,18 @@ fn jj_history_can_be_read_before_jj_takes_in_a_commit_of_git() {
     jj(&["bookmark", "create", "main", "--revision=@-"]);
     repo.write("a.txt", "b\n");
     repo.run("git", &["commit", "--quiet", "--all", "--message=two"]);
+
+    // jj has not seen the last commit, so it has no name for it.
+    let [change, _] = names(&repo, "main");
+    let all = state(&repo.root);
+    let log = repo.ard(&["log"]);
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 3, "{log}");
+    assert_eq!(lines[1].split(' ').nth(2), Some("two"), "{log}");
+    assert!(lines[2].starts_with(&format!("{change} ")), "{log}");
+    let json = repo.json(&["log"]);
+    assert_eq!(json["data"]["commits"][0]["change"], Value::Null);
+    assert!(state(&repo.root) == all, "something was written");
 
     let message = repo.error(&["log", "-r", "main"], 2);
     assert!(message.contains("run 'jj status' once"), "{message}");

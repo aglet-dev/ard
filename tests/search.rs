@@ -25,6 +25,14 @@ fn stdout(dir: &Path, args: &[&str]) -> String {
     text(&output.stdout).to_owned()
 }
 
+/// The same for a search that found something, but could not read all.
+fn partly(dir: &Path, args: &[&str]) -> (String, String) {
+    let output = run(dir, args);
+    assert_eq!(output.status.code(), Some(2), "{args:?}");
+    let (out, error) = (text(&output.stdout), text(&output.stderr));
+    (out.to_owned(), error.to_owned())
+}
+
 fn search_json(dir: &Path, args: &[&str]) -> Value {
     serde_json::from_str(&stdout(dir, &[&["--json"], args].concat())).unwrap()
 }
@@ -747,15 +755,24 @@ fn links_are_not_followed_and_unreadable_files_are_mentioned() {
     if fs::File::open(dir.join("secret")).is_ok() {
         return; // Running as root.
     }
-    let out = stdout(&dir, &["hit"]);
-    assert!(out.contains("\nthis could not be read: secret: "), "{out}");
+    let (out, error) = partly(&dir, &["hit"]);
+    assert_eq!(out, "at least 1 match in 1 file\nreal/f\n1:\thit\n");
+    assert!(
+        error.starts_with("error: this could not be read: secret: "),
+        "{error}"
+    );
     // It counts even if it comes after what is shown.
     write(&dir, "real/f", "hit\nhit\nhit");
-    let out = stdout(&dir, &["hit", "-m", "1"]);
+    let (out, error) = partly(&dir, &["hit", "-m", "1"]);
     let header = "match 1 of at least 3 in 1 file | truncated\n";
     assert!(out.starts_with(header), "{out}");
-    assert!(out.contains("\nthis could not be read: secret: "), "{out}");
-    assert_eq!(search_json(&dir, &["hit"])["data"]["unreadable"], 1);
+    assert!(
+        error.starts_with("error: this could not be read: secret: "),
+        "{error}"
+    );
+    let (json, _) = partly(&dir, &["hit", "--json"]);
+    let json: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(json["data"]["unreadable"], 1);
     // What is wanted may be in there, so this is not "nothing found".
     let error = json_error(&run(&dir, &["absent", "--json"]), "io");
     let message = error["error"]["message"].as_str().unwrap();
@@ -921,12 +938,23 @@ fn several_paths_are_searched_in_their_order() {
     let next = ["ard", "search", "hit", "b", "a", "-m", "2", "--skip", "2"];
     assert_eq!(json["next"], json!(next));
     // What is missing does not hide what the others have.
-    let shown = stdout(&dir, &["hit", "gone", "a"]);
+    let (shown, error) = partly(&dir, &["hit", "gone", "a"]);
+    assert_eq!(shown, "at least 2 matches in 1 file\na\n1:\thit\n2:\thit\n");
     assert!(
-        shown.starts_with("at least 2 matches in 1 file\n"),
-        "{shown}"
+        error.starts_with("error: this could not be read: cannot read 'gone': "),
+        "{error}"
     );
-    assert!(shown.contains("\nthis could not be read: cannot read 'gone': "));
+    let (shown, error) = partly(&dir, &["hit", "gone", "a", "--json"]);
+    let json: Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!((&json["ok"], error.as_str()), (&json!(false), ""));
+    assert_eq!(json["error"]["code"], "io");
+    let message = json["error"]["message"].as_str().unwrap();
+    assert!(message.contains("'gone'"), "{message}");
+    assert_eq!(json["data"]["matches"], 2);
+    // A match is all that is asked for here, as in grep.
+    let output = run(&dir, &["hit", "gone", "a", "-q"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(text(&output.stderr), "");
     let error = json_error(&run(&dir, &["absent", "gone", "a", "--json"]), "io");
     assert!(error["error"]["message"].as_str().unwrap().contains("gone"));
 }
@@ -1065,10 +1093,13 @@ fn the_first_line_of_a_list_tells_how_much_is_left() {
         error["error"]["message"],
         "cannot skip 6: there are only 6 files with a match"
     );
-    let shown = stdout(&dir, &["hit", "gone", "lib", "a.rs", "-l", "-m", "1"]);
+    let (shown, error) = partly(&dir, &["hit", "gone", "lib", "a.rs", "-l", "-m", "1"]);
     let header = "file 1 of at least 2 with at least 4 matches | truncated\n";
     assert!(shown.starts_with(header), "{shown}");
-    assert!(shown.contains("\nthis could not be read: cannot read 'gone': "));
+    assert!(
+        error.starts_with("error: this could not be read: cannot read 'gone': "),
+        "{error}"
+    );
 }
 
 #[test]

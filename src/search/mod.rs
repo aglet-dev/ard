@@ -859,6 +859,26 @@ impl Query {
         }
     }
 
+    /// The error for standard input that may be meant or not. `paths` is empty.
+    pub fn unclear_source(&self) -> Error {
+        let mut message = "unclear what to search: standard input also belongs to the loop, \
+                           function, script or other shell code around this command"
+            .to_owned();
+        let here = Self {
+            paths: vec![".".into()],
+            ..self.clone()
+        };
+        for (label, query) in [
+            ("to search what is left of that input", self.for_stdin()),
+            ("to search the current directory", here),
+        ] {
+            if let Some(command) = command_line(&query.args(&Overrides::default())) {
+                message += &format!("\n{label}: {command}");
+            }
+        }
+        Error::new(ErrorCode::Usage, message)
+    }
+
     /// The same search after the output of the command was saved, which can then
     /// go on where this one ended.
     fn with_saved_stdin(&self) -> Self {

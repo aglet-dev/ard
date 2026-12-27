@@ -158,9 +158,10 @@ fn list(query: &Query, config: &Config) -> Result<Log, NotFound> {
         .filter(|change| Some(&change.path) != target.as_ref())
         .map(|change| resolved.shown(&change.path));
     let mut page = Page::new(query.full, config);
-    if resolved.vcs == "jj" {
-        let listed = commits.iter_mut().map(|(commit, _)| commit);
-        resolved.repository.mark_unrecorded(listed)?;
+    let listed = commits.iter_mut().map(|(commit, _)| commit);
+    match resolved.vcs {
+        "jj" => resolved.repository.mark_unrecorded(listed)?,
+        _ => resolved.repository.add_changes(listed),
     }
     let total = commits.len();
     let mut entries = Vec::new();
