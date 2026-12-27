@@ -87,18 +87,15 @@ jobs:
     name: package ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
-    outputs:
-      total: ${{ strategy.job-total }}
     strategy:
       matrix:
-        # Only Apple silicon for now. To have another one back, move its line
-        # here and in ci.yml, and change the table in the README.
-        # - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
-        # - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
-        # - { os: macos-15-intel, target: x86_64-apple-darwin }
+        # The same as in ci.yml, in the checksums below and in the table of the
+        # README. Not for Windows, which is not tested:
         # - { os: windows-latest, target: x86_64-pc-windows-msvc }
         include:
           - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
     defaults:
       run:
         shell: bash
@@ -141,6 +138,12 @@ jobs:
           "$NAME/ard" shims shims
           "$NAME/ard" exec --shims shims -- "$BASH" -c "head -n 3 '$NAME/README.md'" | tee output
           grep -q 'README.md:1-3 of ' output
+          if [ "$RUNNER_OS" = Linux ]; then
+            # It needs nothing of the distribution. This one has musl and BusyBox.
+            docker run --rm -v "$PWD/$NAME:/package:ro" alpine:3 \
+              /package/ard search '^# ard$' /package/README.md | tee output
+            grep -q '^1 match in 1 file' output
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.NAME }}
@@ -157,10 +160,12 @@ jobs:
           pattern: ard-*
           merge-multiple: true
       - env:
-          TOTAL: ${{ needs.package.outputs.total }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           cd dist
-          test "$(ls | wc -l)" = "$TOTAL"
+          for target in aarch64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
+            echo "ard-$VERSION-$target.tar.gz"
+          done | diff - <(LC_ALL=C ls)
           sha256sum ard-* | tee SHA256SUMS
       - uses: actions/upload-artifact@v7
         with:

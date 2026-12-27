@@ -18,12 +18,14 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # What is the same on every system, away from the few machines with macOS.
+  # What is the same on every system, away from the few machines with macOS, and
+  # what is the same on every Linux.
   lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
       # Every language is optional.
       - run: cargo clippy --locked --no-default-features -- -D warnings
       - run: cargo clippy --locked --no-default-features --features python -- -D warnings
@@ -35,34 +37,37 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Every target runs on its own architecture, so tests run natively. Only
-        # Apple silicon is tested and released for now. To have another one
-        # back, move its line here and in release.yml.
-        # - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
-        # - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
-        # - { os: macos-15-intel, target: x86_64-apple-darwin }
+        # Every target runs on its own architecture, so tests run natively. The
+        # programs for Linux have musl inside and run on every distribution.
+        # What is tested here is what release.yml packages. Windows is not:
         # - { os: windows-latest, target: x86_64-pc-windows-msvc }
         include:
-          - { os: macos-latest, target: aarch64-apple-darwin }
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            jj: 51ba42e3d0682616f6eb015045bfe45289b396f03511f9897f645ce8e9272743
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            jj: f35438350b5d61963aac5dd74ede510b31d6b9690769d1a6268cf058cc825f72
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            jj: 7349a43dd5a20dbc998b10114daa0ee63d2ab863fb822c7eb6b0ebca5903cc69
     steps:
       - uses: actions/checkout@v7
-      # The shims have to work in zsh. macOS brings it.
+      # The shims have to work in zsh, which macOS brings. The grammars are C code.
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y zsh
+        run: sudo apt-get update && sudo apt-get install -y zsh musl-tools
       - run: rustup target add ${{ matrix.target }}
-      # The grammars are C code.
-      - if: endsWith(matrix.target, '-musl')
-        run: sudo apt-get install -y musl-tools
-      # One job tests with jj. The others leave those tests out, and say so.
-      - if: matrix.target == 'aarch64-apple-darwin'
+      # Without it, the tests with jj are left out, and say so.
+      - name: Install jj
         run: |
-          archive=jj-v0.45.1-aarch64-apple-darwin.tar.gz
-          curl -fsSLO "https://github.com/jj-vcs/jj/releases/download/v0.45.1/$archive"
-          echo "51ba42e3d0682616f6eb015045bfe45289b396f03511f9897f645ce8e9272743  $archive" | shasum -a 256 -c -
+          archive=jj-v0.45.1-${{ matrix.target }}.tar.gz
+          curl -fsSLO --retry 3 "https://github.com/jj-vcs/jj/releases/download/v0.45.1/$archive"
+          echo "${{ matrix.jj }}  $archive" | shasum -a 256 -c -
           mkdir "$RUNNER_TEMP/jj"
           tar -xzf "$archive" -C "$RUNNER_TEMP/jj" ./jj
           rm "$archive"
           echo "$RUNNER_TEMP/jj" >> "$GITHUB_PATH"
           echo ARD_TEST_NEEDS_JJ=1 >> "$GITHUB_ENV"
-      - run: cargo clippy --all-targets --locked --target ${{ matrix.target }} -- -D warnings
+      - if: runner.os == 'macOS'
+        run: cargo clippy --all-targets --locked --target ${{ matrix.target }} -- -D warnings
       - run: cargo test --locked --no-fail-fast --target ${{ matrix.target }}
