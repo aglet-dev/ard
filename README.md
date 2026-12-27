@@ -18,11 +18,10 @@ its package in the [releases](https://github.com/aglet-dev/ard/releases):
 | Linux, x86_64 | `x86_64-unknown-linux-musl` |
 | Linux, arm64 | `aarch64-unknown-linux-musl` |
 
-The programs for Linux run on every distribution. **Their packages begin with the first
-version after 0.9.0.** Until it is out, build `ard` from source on Linux, as shown below.
+The programs for Linux run on every distribution.
 
 ```sh
-version=0.9.0
+version=0.10.0
 target=aarch64-apple-darwin   # or the one for your Linux
 url=https://github.com/aglet-dev/ard/releases/download/v$version
 curl -fLO "$url/ard-$version-$target.tar.gz"
@@ -41,7 +40,7 @@ The package holds one program that needs nothing else. To update, do the same ag
 To build it from source, you need a current Rust and a C compiler:
 
 ```sh
-git clone --depth 1 --branch v0.9.0 https://github.com/aglet-dev/ard
+git clone --depth 1 --branch v0.10.0 https://github.com/aglet-dev/ard
 cargo install --locked --path ard
 ```
 
