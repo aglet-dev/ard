@@ -639,6 +639,29 @@ fn worktrees_have_names_of_their_own() {
             .contains("    3\n")
     );
     assert!(at("../side").ard(&["bind"]).starts_with("no names yet"));
+    // Each has the same name for something else, and goes to the other one.
+    let side = here.root.with_file_name("side");
+    fs::create_dir(side.join("other")).unwrap();
+    fs::write(side.join("other/a.rs"), "// of side\n").unwrap();
+    at("../side").ard(&["bind", "code", "other"]);
+    for (from, to, expected) in [
+        ("src", "../../side", "of_here"),
+        ("../side", "../here", "of side"),
+    ] {
+        for args in [
+            &["-C", to, "@code", "read", "a.rs"][..],
+            &["-C", to, "-C", "@code", "read", "a.rs"],
+            &["-C", to, "read", "@code/a.rs"],
+        ] {
+            let output = at(from).ard(args);
+            assert!(output.contains(expected), "{from}: {args:?}: {output}");
+        }
+        let names = at(from).ard(&["-C", to, "bind"]);
+        assert_eq!(names, at(from).ard(&["bind"]), "{from}");
+    }
+    // The last one that is given wins.
+    let output = at("src").ard(&["@code", "-C", "../../side/other", "read", "a.rs"]);
+    assert!(output.contains("of side"), "{output}");
     let of_host = at("").with("CLAUDE_CODE_SESSION_ID", "abc");
     assert!(of_host.ard(&["bind"]).starts_with("no names yet"));
 }
@@ -685,6 +708,8 @@ fn nothing_is_written_without_a_name() {
 /// Stands for `ash`, for one name at a time.
 #[cfg(unix)]
 const ASH: &str = r#"#!/bin/sh
+cd "$(dirname "$0")/.." || exit
+[ "$1" = --version ] || echo "$OLDPWD" >> places
 echo "$*" >> calls
 case "$1" in
 --version) echo "ash 0.6.3" ;;
@@ -728,6 +753,15 @@ fn names_are_shared_with_ash() {
     calls();
     both.ard(&["bind", "web", "../web"]);
     assert_eq!(calls(), "--version\nstatus --json\n");
+    // By the directory of the caller, `ash` tells the session.
+    both.ard(&["-C", "../web", "@web", "log"]);
+    let places = fs::read_to_string(here.root.join("places")).unwrap();
+    let root = here.root.canonicalize().unwrap();
+    assert!(
+        places.lines().all(|place| Path::new(place) == root),
+        "{places}"
+    );
+    calls();
     assert!(
         both.error(&["bind", "web", "."])
             .contains("already the name of")

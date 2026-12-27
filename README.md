@@ -955,8 +955,9 @@ $ ard read HEAD~1:@web/src/a.rs
   printed. `ard bind` lists the names, and `ard unbind NAME` takes one away.
 - **Names belong to a session**, so agents that work at the same time do not get in each
   other's way: `ASH_SESSION` if that is set, else the session of Claude Code, else the
-  worktree in which `ard` is called. In one session, a name that is taken is not given to
-  another directory without `--force`.
+  worktree in which `ard` is called, also with `-C`. In one session, a name that is taken is
+  not given to another directory without `--force`. A session that was given to
+  `ash --session` is not known to `ard`; use the variable for that.
 - **[`ash`](https://github.com/aglet-dev/ash) has the same names.** If it is installed, it
   keeps them: what `ash bind` has bound works in `ard`, and the other way round. Without it,
   they are in a small file for each session, in the folder for temporary files, and are

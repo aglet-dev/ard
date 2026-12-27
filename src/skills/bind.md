@@ -23,6 +23,7 @@ ard search open_file @web src
 - Names belong to your session, so other agents do not see them: that of Claude Code or of
   the variable ASH_SESSION, else to all calls from this worktree. Agents that share a session
   share the names. They are forgotten after 30 days without use.
+- `ard` cannot tell which session was given to `ash --session`. Set ASH_SESSION instead.
 - If `ash` is installed, the names are the same in both, whichever of them has bound one.
 - `ard search @web` looks for that text. If there is a file called `@web`, write `./@web`.
 
