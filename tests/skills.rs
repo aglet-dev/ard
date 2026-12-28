@@ -13,9 +13,9 @@ use std::process::Command;
 use common::repo::Repo;
 use common::{ard, directory, isolate, json_error, text};
 
-const COMMANDS: [&str; 12] = [
-    "read", "outline", "symbol", "search", "diff", "log", "blame", "bind", "unbind", "shims",
-    "exec", "env",
+const COMMANDS: [&str; 13] = [
+    "read", "outline", "symbol", "search", "diff", "log", "blame", "note", "bind", "unbind",
+    "shims", "exec", "env",
 ];
 
 fn printed(args: &[&str]) -> String {
@@ -285,6 +285,7 @@ fn every_example_works() {
     );
     web.write("src/a.rs", "fn open_file() {}\n".repeat(51));
     let folder = directory("skills_session");
+    let state = directory("skills_state");
     let mut count = 0;
     for (name, skill) in skills() {
         let examples = examples(&skill);
@@ -302,6 +303,7 @@ fn every_example_works() {
             command.env("HOME", &repo.root);
             command.env("USERPROFILE", &repo.root);
             command.env("COMMAND", "cat ci.yml");
+            command.env("ARD_STATE_DIR", &state);
             for name in ["TMPDIR", "TMP", "TEMP"] {
                 command.env(name, &folder);
             }

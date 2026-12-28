@@ -3,7 +3,7 @@ mod shim_calls;
 mod skills;
 
 use std::ffi::{OsStr, OsString};
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::mem::ManuallyDrop;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -19,6 +19,7 @@ use ard::history::{blame, log, version};
 use ard::lookup::{self, Answers, Request, lines};
 use ard::model::{Envelope, Error, ErrorCode, ExitCode};
 use ard::names::{self, Bound};
+use ard::notes;
 use ard::outlines;
 use ard::places::{self, Place};
 use ard::reader::{self, Selection, Span};
@@ -29,9 +30,9 @@ use ard::symbol::{self, NotFound};
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 
-const COMMANDS: [&str; 14] = [
-    "read", "outline", "symbol", "search", "diff", "log", "blame", "bind", "unbind", "shims",
-    "exec", "env", "skills", "help",
+const COMMANDS: [&str; 15] = [
+    "read", "outline", "symbol", "search", "diff", "log", "blame", "note", "bind", "unbind",
+    "shims", "exec", "env", "skills", "help",
 ];
 
 /// Leads the calls that the files in a shim directory make. Not documented,
@@ -151,6 +152,13 @@ enum Command {
     /// Show which commit last changed each line of a file
     Blame(BlameArgs),
 
+    /// Remember conclusions, and check whether the code that they are about has changed
+    #[command(arg_required_else_help = true, disable_help_subcommand = true)]
+    Note {
+        #[command(subcommand)]
+        action: NoteAction,
+    },
+
     /// Give a directory a short name, or list the names
     Bind {
         /// The name, of lowercase letters, digits, '-' and '_'
@@ -209,6 +217,85 @@ enum Command {
     Planned(Vec<OsString>),
 }
 
+#[derive(clap::Subcommand)]
+enum NoteAction {
+    /// Write down a conclusion about a symbol, a section or lines
+    #[command(
+        override_usage = "ard note add [OPTIONS] <FILE> <NAME> <TEXT>\n       \
+                          ard note add [OPTIONS] <FILE:LINES> <TEXT>\n       \
+                          ard note add [OPTIONS] --replace <ID> <TEXT>\n       \
+                          ard note add [OPTIONS] -"
+    )]
+    Add {
+        /// A file and the name of a symbol or section in it, or lines, as in a.rs:40-80; then the
+        /// conclusion, of up to 300 characters. Or '-' for several notes from standard input, a
+        /// JSON object in each line
+        #[arg(required = true, value_name = "ARGS")]
+        args: Vec<OsString>,
+
+        /// Put this in the place of note ID, which keeps its number; without a place, it is about
+        /// the same one
+        #[arg(long, value_name = "ID")]
+        replace: Option<String>,
+
+        /// Of several symbols with the name, take the innermost one that holds line N
+        #[arg(long, value_name = "N", value_parser = config::parse_limit)]
+        line: Option<NonZeroUsize>,
+
+        /// Session that the note belongs to [default: the one of 'ash']
+        #[arg(long, value_name = "ID")]
+        session: Option<String>,
+    },
+
+    /// List notes, and whether their text is still the same
+    List {
+        /// Only notes about these files, or about files in these directories
+        #[arg(value_name = "PATH")]
+        paths: Vec<PathBuf>,
+
+        /// List the notes of this session; can be given more than once
+        #[arg(long = "session", value_name = "ID")]
+        sessions: Vec<String>,
+
+        /// Look for the files in this worktree of the repository
+        #[arg(long, value_name = "DIR")]
+        root: Option<PathBuf>,
+
+        /// Pass over the first N notes
+        #[arg(long, value_name = "N", default_value_t = 0, hide_default_value = true)]
+        skip: usize,
+    },
+
+    /// Show a note, and what has changed in its text
+    Show {
+        /// The number of a note, as in n12
+        id: String,
+
+        /// Look for the file in this worktree of the repository
+        #[arg(long, value_name = "DIR")]
+        root: Option<PathBuf>,
+
+        /// Pass over the first N lines of the changes
+        #[arg(long, value_name = "N", default_value_t = 0, hide_default_value = true)]
+        skip: usize,
+
+        /// Print only the line after the skipped ones, from column N on
+        #[arg(long, value_name = "N", value_parser = config::parse_limit)]
+        col: Option<NonZeroUsize>,
+    },
+
+    /// Delete notes
+    Rm {
+        /// Numbers of notes, as in n12
+        #[arg(required = true, value_name = "ID")]
+        ids: Vec<String>,
+
+        /// Session that the notes belong to [default: the one of 'ash']
+        #[arg(long, value_name = "ID")]
+        session: Option<String>,
+    },
+}
+
 impl Command {
     /// Puts directories in the place of names such as `@web`, wherever a path
     /// can be. What looks for text gets it as it is.
@@ -220,6 +307,9 @@ impl Command {
             Ok(())
         };
         let expand = |arg: &mut OsString| names::expand(arg).map(|whole| *arg = whole);
+        let expand_dir = |dir: &mut PathBuf| {
+            names::expand_path(dir.as_os_str()).map(|whole| *dir = whole.into())
+        };
         match self {
             Self::Read(ReadArgs { files, .. }) => {
                 for file in files {
@@ -255,6 +345,17 @@ impl Command {
                 *file = names::expand_path(file)?;
                 Ok(())
             }
+            // What is added is looked up where the text is, too.
+            Self::Note { action } => match action {
+                NoteAction::List {
+                    paths: given, root, ..
+                } => {
+                    paths(given)?;
+                    root.iter_mut().try_for_each(expand_dir)
+                }
+                NoteAction::Show { root, .. } => root.iter_mut().try_for_each(expand_dir),
+                _ => Ok(()),
+            },
             _ => Ok(()),
         }
     }
@@ -885,6 +986,9 @@ fn run(cli: &Cli, name: Option<&'static str>) -> Result<Output, Failure> {
     {
         return find_quietly(cli, args).map_err(|error| Failure::new(name, error));
     }
+    if let Command::Note { action } = &cli.command {
+        return answer_note(cli, action);
+    }
     if let Command::Log(args) = &cli.command {
         return print_history(cli, args).map(Output::from);
     }
@@ -1181,6 +1285,108 @@ fn print_blame(cli: &Cli, args: &BlameArgs) -> Result<Vec<u8>, Failure> {
     }
 }
 
+fn answer_note(cli: &Cli, action: &NoteAction) -> Result<Output, Failure> {
+    let failed = |error| Failure::new(Some("note"), error);
+    let limits = cli.limits();
+    let config = cli.config().map_err(failed)?;
+    let text = match action {
+        NoteAction::Add {
+            args,
+            replace,
+            line,
+            session,
+        } => {
+            let added = add_notes(args, replace.as_deref(), *line, session.as_deref(), &config);
+            let added = added.map_err(|not_found| {
+                let name = args.get(1).map(|name| name.to_string_lossy());
+                with_choices(cli, "note", not_found, &name.unwrap_or_default())
+            })?;
+            match cli.json {
+                true => json_line(&added.to_envelope()),
+                false => added.to_text().into(),
+            }
+        }
+        NoteAction::List {
+            paths,
+            sessions,
+            root,
+            skip,
+        } => {
+            let query = notes::Query {
+                sessions: sessions.clone(),
+                paths: paths.clone(),
+                root: root.clone(),
+                skip: *skip,
+            };
+            let list = notes::list(&query, &config).map_err(failed)?;
+            let errors = list.errors().to_vec();
+            return Ok(Output::of_several(cli, errors, || match cli.json {
+                true => list.to_envelope(&limits).to_json(),
+                false => list.to_text(&limits),
+            }));
+        }
+        NoteAction::Show {
+            id,
+            root,
+            skip,
+            col,
+        } => {
+            let col = col.map(NonZeroUsize::get);
+            let shown = notes::show(id, root.as_deref(), *skip, col, &config).map_err(failed)?;
+            match cli.json {
+                true => json_line(&shown.to_envelope(&limits)),
+                false => shown.to_text(&limits).into(),
+            }
+        }
+        NoteAction::Rm { ids, session } => {
+            let removed = notes::remove(ids, session.as_deref()).map_err(failed)?;
+            match cli.json {
+                true => json_line(&removed.to_envelope()),
+                false => removed.to_text().into(),
+            }
+        }
+    };
+    Ok(text.into())
+}
+
+/// One note from the arguments, or several from standard input.
+fn add_notes(
+    args: &[OsString],
+    replace: Option<&str>,
+    line: Option<NonZeroUsize>,
+    session: Option<&str>,
+    config: &Config,
+) -> Result<notes::Added, NotFound> {
+    let usage = |message: &str| Error::new(ErrorCode::Usage, message);
+    if args != ["-"] {
+        let item = notes::Item {
+            line: line.map(NonZeroUsize::get),
+            ..notes::Item::parse(args, replace)?
+        };
+        return notes::add(&item, session, config);
+    }
+    if replace.is_some() || line.is_some() {
+        let message = "with '-', 'replace' and 'line' belong to the JSON of each note";
+        return Err(usage(message).into());
+    }
+    if io::stdin().is_terminal() {
+        return Err(usage("standard input is a terminal; pass notes with <<'NOTES'").into());
+    }
+    let mut text = String::new();
+    let read = io::stdin()
+        .take(notes::MAX_INPUT + 1)
+        .read_to_string(&mut text);
+    read.map_err(|error| {
+        let message = format!("cannot read standard input: {error}");
+        Error::new(ErrorCode::Io, message)
+    })?;
+    if text.len() as u64 > notes::MAX_INPUT {
+        return Err(usage("standard input has over 10 MB, which cannot be notes").into());
+    }
+    let items = notes::Item::parse_lines(&text)?;
+    Ok(notes::add_lines(&items, session, config)?)
+}
+
 /// Symbols that hold these lines.
 fn print_symbols_at(
     cli: &Cli,
@@ -1271,7 +1477,8 @@ fn answer(cli: &Cli) -> Result<Vec<u8>, Error> {
         | Command::Search(_)
         | Command::Diff(_)
         | Command::Log(_)
-        | Command::Blame(_) => unreachable!("run() handles it"),
+        | Command::Blame(_)
+        | Command::Note { .. } => unreachable!("run() handles it"),
         Command::Bind { name, dir, force } => {
             let (Some(name), Some(dir)) = (name, dir) else {
                 let all = names::all()?;
@@ -1496,6 +1703,13 @@ fn report_parse_error(error: &clap::Error, command: Option<&'static str>, json: 
             "\n\n  tip: to read several places at once, use 'ard read a.rs:10-40,80-95 b.rs:5-9'";
         let end = text.find("\n\n").unwrap_or(text.len());
         text.insert_str(end, hint);
+    }
+    if command == Some("note") && text.contains("unexpected argument '-") {
+        let end = text.find("\n\n").unwrap_or(text.len());
+        text.insert_str(
+            end,
+            "\n\n  tip: put '--' before a text that starts with '-'",
+        );
     }
     let mut option = text.split('\'').skip(1).step_by(2);
     let is_directory = match command {

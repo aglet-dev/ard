@@ -4,7 +4,7 @@ Agent Read: a command-line tool that lets AI agents read code within a fixed
 character budget.
 
 **Status: early release.** `ard read`, `outline`, `symbol`, `search`, `diff`, `log`,
-`blame`, `bind`, `skills` and the shims work. `batch` and `mcp` are planned: they report that
+`blame`, `note`, `bind`, `skills` and the shims work. `batch` and `mcp` are planned: they report that
 they are not implemented and exit with code 2.
 
 ## Installing
@@ -1026,6 +1026,51 @@ $ ard read HEAD~1:@web/src/a.rs
   so does a relative path in a revision, `HEAD:sub/a.rs`, as in git.
 - In a hook, git sets variables such as `GIT_DIR`. They hold for the repository of the hook,
   and not for others that are named in one of these ways.
+
+## Notes
+
+An agent reads a function, understands it, and has to read it again after its context was
+cut short, or another one does that takes over. `ard note` keeps the conclusion, and tells
+later whether that code is still the same:
+
+```console
+$ ard note add src/a.rs open_file "retries only here, 3 times at most"
+noted n1 | src/a.rs:3-10 function open_file
+$ ard note add src/a.rs:40-80 "holds the lock all the way"
+noted n2 | src/a.rs:40-80 lines in method Reader::close
+$ ard note list
+2 notes | 1 moved, 1 changed | session ck-1 (env)
+n2 src/a.rs:44-84 lines in method Reader::close | moved from 40-80 | holds the lock all the way
+n1 src/a.rs:3-14 function open_file | changed, so outdated | retries only here, 3 times at most | ard note show n1
+$ ard note add --replace n1 "5 times at most"
+$ ard note rm n2
+```
+
+- **`same` and `moved` only say that this text has not changed**, not that the conclusion
+  still holds: a function that the code calls may have changed.
+- `changed` and `missing` make a note outdated. `ard note show n1` prints how the text
+  differs from the one that the note was made about, also if neither was ever committed. Of
+  a text of over 64 KB, only a fingerprint is kept, so that there is nothing to compare.
+- **Nothing is guessed.** If the same text is in several places, and neither its function nor
+  the rest of the file tells which one it was, the note counts as changed.
+- A note is about a symbol, a section, a part of a data file, or lines, for which the symbol
+  around them is given as well. It takes up to 300 characters; a longer one is an error.
+- A second note about the same place is added to the first one. Only `--replace ID` puts one
+  in the place of another, which keeps its number.
+- `ard note add -` takes several from standard input, a JSON object in each line, as in
+  `{"path": "src/a.rs", "symbol": "open_file", "text": "..."}`. Instead of `symbol`, there can
+  be `start` and `end`. If one of them is wrong, none is written.
+- **Notes belong to a session**, the same as in `ash`: `--session`, else `ASH_SESSION`, else
+  the session of Claude Code, else the repository, else the current directory. `list` says
+  which of these it was, in JSON as `session_source`: `option`, `env`, `claude`, `repo` or
+  `cwd`. Several `--session` list the notes of several, and `show` takes any number.
+- `ard note list --root DIR` checks the notes in another worktree of the repository, also if
+  the one that they are from is gone.
+- **They are files of yours alone** in `~/.local/state/ard/notes`, or below `XDG_STATE_HOME`
+  or `ARD_STATE_DIR` if one is set, for 30 days after they were last written. Nothing goes to
+  the repository or to the network. `list` and `show` change nothing, and run neither git nor
+  jj. Files for secrets, such as `.env` or `id_rsa`, are refused, as a note keeps a copy of
+  the text.
 
 ## Shims
 

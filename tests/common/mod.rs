@@ -34,6 +34,9 @@ pub fn isolate(command: &mut Command) {
     ] {
         command.env_remove(name);
     }
+    // Notes of the developer are not touched.
+    let state = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("state");
+    command.env("ARD_STATE_DIR", state);
 }
 
 pub fn text(bytes: &[u8]) -> &str {

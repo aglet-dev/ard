@@ -19,7 +19,9 @@ use serde::{Deserialize, Serialize};
 use crate::elsewhere::called_in;
 use crate::history::version::colon_after_revision;
 use crate::model::{Error, ErrorCode};
+use crate::private::{check_owner, create_folder};
 use crate::reader::on_one_line;
+use crate::session;
 
 /// Names that nobody has used for so long are forgotten.
 const KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -378,7 +380,7 @@ impl Session {
     fn of_caller() -> Result<Self, Error> {
         Ok(Self {
             folder: folder(),
-            id: session_id(|name| env::var_os(name), &called_in())?,
+            id: session::Session::of_caller(None)?.id,
         })
     }
 
@@ -438,51 +440,6 @@ impl Session {
     }
 }
 
-/// The same rules as in `ash`, so that both speak of the same session.
-fn session_id(env: impl Fn(&str) -> Option<OsString>, dir: &Path) -> Result<String, Error> {
-    let given = |name| env(name).filter(|id: &OsString| !id.is_empty());
-    if let Some(id) = given("ASH_SESSION") {
-        let id = id.to_string_lossy().into_owned();
-        return match is_session_id(&id) {
-            true => Ok(id),
-            false => Err(usage(format!(
-                "invalid value '{}' for ASH_SESSION: only letters, digits, '.', '_' and '-' can \
-                 be used, and at most 100 of them",
-                on_one_line(&id)
-            ))),
-        };
-    }
-    if let Some(host) = given("CLAUDE_CODE_SESSION_ID") {
-        let host = host.to_string_lossy();
-        let id = format!("claude-{host}");
-        return Ok(match is_session_id(&id) {
-            true => id,
-            false => format!("claude-{:016x}", hash(host.as_bytes())),
-        });
-    }
-    let is_top = |dir: &&Path| dir.join(".git").exists();
-    let top = dir.ancestors().find(is_top).unwrap_or(dir);
-    let name = top.file_name().unwrap_or_default().to_string_lossy();
-    let is_allowed = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
-    let name = name.chars().take(40);
-    let name: String = name.map(|c| if is_allowed(c) { c } else { '_' }).collect();
-    let hash = hash(top.as_os_str().as_encoded_bytes()) as u32;
-    Ok(format!("{name}-{hash:08x}"))
-}
-
-/// It is the name of a file and must not lead to another folder.
-fn is_session_id(id: &str) -> bool {
-    let is_allowed = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
-    !id.is_empty() && id.chars().all(is_allowed) && id.len() <= 100 && id != "." && id != ".."
-}
-
-/// FNV-1a.
-fn hash(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-    })
-}
-
 /// Without links and without `..`.
 fn whole_path(dir: &Path) -> io::Result<PathBuf> {
     let whole = dir.canonicalize()?;
@@ -508,41 +465,6 @@ fn folder() -> PathBuf {
 #[cfg(not(unix))]
 fn folder() -> PathBuf {
     env::temp_dir().join("ard")
-}
-
-#[cfg(unix)]
-fn create_folder(folder: &Path) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-
-    match fs::DirBuilder::new().mode(0o700).create(folder) {
-        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
-        _ => check_owner(folder),
-    }
-}
-
-#[cfg(unix)]
-fn check_owner(folder: &Path) -> io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
-
-    let metadata = folder.symlink_metadata()?;
-    // SAFETY: takes nothing and cannot fail.
-    let user = unsafe { libc::geteuid() };
-    if !metadata.is_dir() || metadata.uid() != user || metadata.mode() & 0o022 != 0 {
-        return Err(io::Error::other(
-            "it is not a folder that only you can change",
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn create_folder(folder: &Path) -> io::Result<()> {
-    fs::create_dir_all(folder)
-}
-
-#[cfg(not(unix))]
-fn check_owner(_: &Path) -> io::Result<()> {
-    Ok(())
 }
 
 fn shown(dir: &Path) -> String {
@@ -586,28 +508,5 @@ mod tests {
             let expected = expected.map(|(name, rest)| (name, OsStr::new(rest)));
             assert_eq!(found, expected, "{arg}");
         }
-    }
-
-    /// The expected values are from the tests and the source of `ash`.
-    #[test]
-    fn sessions_are_those_of_ash() {
-        let of = |vars: &[(&str, &str)], dir: &str| {
-            let env = |name: &str| {
-                let found = vars.iter().find(|(key, _)| *key == name);
-                found.map(|(_, value)| value.into())
-            };
-            session_id(env, Path::new(dir))
-        };
-        let host = ("CLAUDE_CODE_SESSION_ID", "0b1c-22");
-        let own = ("ASH_SESSION", "task-42");
-        assert_eq!(of(&[host, own], "/x").unwrap(), "task-42");
-        assert_eq!(of(&[host], "/x").unwrap(), "claude-0b1c-22");
-        let empty = ("ASH_SESSION", "");
-        assert_eq!(of(&[host, empty], "/x").unwrap(), "claude-0b1c-22");
-        assert!(of(&[("ASH_SESSION", "../x")], "/x").is_err());
-        let odd = of(&[("CLAUDE_CODE_SESSION_ID", "../a b")], "/x").unwrap();
-        assert!(is_session_id(&odd), "{odd}");
-        assert_eq!(hash(b"foobar"), 0x8594_4171_f739_67e8);
-        assert!(of(&[], "/no/such/dir x").unwrap().starts_with("dir_x-"));
     }
 }

@@ -125,6 +125,9 @@ pub struct Choices {
     /// The command that was run, up to the name. Selects a candidate, too.
     #[serde(skip)]
     command: Vec<OsString>,
+    /// What comes after the name.
+    #[serde(skip)]
+    rest: Vec<OsString>,
     #[serde(skip)]
     file: PathBuf,
 }
@@ -142,6 +145,16 @@ impl NotFound {
     pub(crate) fn of_command(mut self, command: &[OsString]) -> Self {
         if let Some(choices) = &mut self.choices {
             choices.command = command.to_vec();
+        }
+        self
+    }
+}
+
+impl NotFound {
+    /// Arguments that come after the name.
+    pub(crate) fn with_rest<'a>(mut self, rest: impl Iterator<Item = &'a str>) -> Self {
+        if let Some(choices) = &mut self.choices {
+            choices.rest.extend(rest.map(OsString::from));
         }
         self
     }
@@ -213,6 +226,7 @@ pub(crate) fn pick(
             suggestions,
             noun,
             command: vec!["ard".into(), "symbol".into(), operand(path)],
+            rest: Vec::new(),
             file: path.to_path_buf(),
         }))
     };
@@ -672,6 +686,7 @@ impl Choices {
             args.extend([name.into(), "--line".into()]);
             args.push(entry.start.to_string().into());
         }
+        args.extend_from_slice(&self.rest);
         args
     }
 

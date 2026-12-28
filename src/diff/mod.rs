@@ -6,7 +6,7 @@
 
 pub(crate) mod git;
 pub(crate) mod jj;
-mod lines;
+pub(crate) mod lines;
 pub(crate) mod patch;
 mod touched;
 pub(crate) mod vcs;
