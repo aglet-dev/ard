@@ -308,6 +308,56 @@ fn a_shell_with_empty_input_searches_the_directory() {
     }
 }
 
+/// Some programs leave descriptors open for the commands that they run.
+#[cfg(unix)]
+#[test]
+fn descriptors_of_the_program_above_are_not_those_of_the_shell() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+
+    let dir = project("descriptors");
+    let search = "\"$ARD\" search 15; exit $?";
+    let empty = format!("1 match in 1 file | stdin was empty\n{IN_FILE}");
+    let shells = shells();
+    // Nor are those that the shell opens for the next command.
+    let (stdin, writer) = pipe().unwrap();
+    drop(writer);
+    let script = "cat <(sleep 0.2; \"$ARD\" search 15; exit $?) <(true) >found; cat found";
+    let output = run_in_bash(&dir, script).stdin(stdin).output().unwrap();
+    assert_eq!(result(&output), (0, empty.clone()));
+    fs::remove_file(dir.join("found")).unwrap();
+    for shell in shells.iter().filter(|shell| shell.options == "-c") {
+        for (script, expected) in [
+            (format!("cd . && {search}"), (0, empty.clone())),
+            (
+                format!("true | {{ sleep 0.2; {search}; }}"),
+                (2, UNCLEAR.to_owned()),
+            ),
+        ] {
+            let (other, _writer) = pipe().unwrap();
+            let (stdin, writer) = pipe().unwrap();
+            drop(writer);
+            let mut command = Command::new(&shell.program);
+            isolate(&mut command);
+            command.env("ARD", env!("CARGO_BIN_EXE_ard"));
+            command.arg("-c").arg(&script).current_dir(&dir);
+            let number = other.as_raw_fd();
+            // SAFETY: dup2 may be called between fork and exec.
+            unsafe {
+                command.pre_exec(move || {
+                    for target in [10, 12, 60] {
+                        libc::dup2(number, target);
+                    }
+                    Ok(())
+                });
+            }
+            let printed = result(&command.stdin(stdin).output().unwrap());
+            let name = shell.program.display();
+            assert_eq!(printed, expected, "{name}: {script}");
+        }
+    }
+}
+
 /// The script goes on, and none of its lines is taken for input.
 #[cfg(unix)]
 #[test]

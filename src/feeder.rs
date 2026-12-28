@@ -256,6 +256,7 @@ mod sys {
     struct Readable {
         number: i32,
         is_device: bool,
+        ends_with_exec: bool,
         /// Tells its pipe from others, if it is one.
         pipe: Option<u64>,
     }
@@ -354,16 +355,28 @@ mod sys {
         if !own.file_type().is_fifo() && !own.is_file() {
             return false;
         }
+        // What a program left open before it started the shell is open here, too,
+        // while a shell keeps what it puts aside from its children.
+        let is_inherited = |number: i32| {
+            // SAFETY: only asks whether there is such a descriptor.
+            unsafe { libc::fcntl(number, libc::F_GETFD) != -1 }
+        };
+        let mut found = readable(shell.pid);
+        found.retain(|one| one.number >= 10 && one.number != 255 && !is_inherited(one.number));
+        found.sort_by_key(|one| one.number);
+        // The first is what zsh reads commands from: the terminal, or /dev/null
+        // for `-c`. In bash, that is at 255.
+        if shell.is("zsh") && found.first().is_some_and(|one| one.is_device) {
+            found.remove(0);
+        }
+        // bash opens `<(…)` for the next command, and nothing else.
+        if shell.is("bash") {
+            found.retain(|one| one.ends_with_exec);
+        }
         // What a child writes is for the shell to read, as in `$(…)`.
         let written: Vec<u64> = children(shell.pid).into_iter().filter_map(output).collect();
-        readable(shell.pid).into_iter().any(|one| {
-            // At 10, zsh has the terminal, or /dev/null for `-c`. At 255, bash
-            // has the terminal.
-            let is_its_own =
-                one.number == 255 || (one.number == 10 && one.is_device && shell.is("zsh"));
-            let is_written = one.pipe.is_some_and(|pipe| written.contains(&pipe));
-            one.number >= 10 && !is_its_own && !is_written
-        })
+        let is_written = |one: &Readable| one.pipe.is_some_and(|pipe| written.contains(&pipe));
+        found.iter().any(|one| !is_written(one))
     }
 
     /// Whether a child of this shell writes into the pipe.
@@ -424,6 +437,7 @@ mod sys {
             (is_readable && !metadata.is_file()).then(|| Readable {
                 number,
                 is_device: metadata.file_type().is_char_device(),
+                ends_with_exec: flags & libc::O_CLOEXEC != 0,
                 pipe: pipe(&metadata),
             })
         });
@@ -544,6 +558,7 @@ mod sys {
         // are those of `proc_pidfdinfo`, but for sockets.
         const LIST: i32 = 1;
         const READ: u32 = 1;
+        const ENDS_WITH_EXEC: u32 = 2;
         const SOCKET_TYPE: i32 = 2;
         let mut list = [[0_i32; 2]; 1024];
         let size = size_of_val(&list) as i32;
@@ -559,6 +574,7 @@ mod sys {
             };
             let info = descriptor(pid, *number, flavor).ok()?;
             let flags = u32::from_ne_bytes(info.first_chunk().copied()?);
+            let status = u32::from_ne_bytes(info[4..].first_chunk().copied()?);
             // `vst_mode` follows the device number in `vinfo_stat`.
             let mode = u16::from_ne_bytes(info[28..].first_chunk().copied()?);
             let mode = mode & libc::S_IFMT;
@@ -567,6 +583,7 @@ mod sys {
             (flags & READ != 0 && !is_file).then(|| Readable {
                 number: *number,
                 is_device,
+                ends_with_exec: status & ENDS_WITH_EXEC != 0,
                 pipe: (flavor == PIPE).then(|| self::number(&info, IDENTITY)),
             })
         });
