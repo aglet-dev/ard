@@ -252,6 +252,14 @@ mod sys {
         Unknown,
     }
 
+    /// A descriptor of another process that can be read from.
+    struct Readable {
+        number: i32,
+        is_device: bool,
+        /// Tells its pipe from others, if it is one.
+        pipe: Option<u64>,
+    }
+
     struct Process {
         pid: i32,
         parent: i32,
@@ -273,9 +281,18 @@ mod sys {
 
         /// The system may list a script under its own name.
         fn is_shell(&self) -> bool {
-            let program = self.args.first().map(|name| String::from_utf8_lossy(name));
-            let program = program.as_deref().and_then(|name| name.rsplit('/').next());
-            is_shell(&self.name) || program.is_some_and(is_shell)
+            is_shell(&self.name) || is_shell(&self.program())
+        }
+
+        fn is(&self, name: &str) -> bool {
+            self.name == name || self.program().trim_start_matches('-') == name
+        }
+
+        /// The name that it was called by.
+        fn program(&self) -> String {
+            let path = self.args.first().map(|path| String::from_utf8_lossy(path));
+            let path = path.unwrap_or_default();
+            path.rsplit('/').next().unwrap_or_default().to_owned()
         }
     }
 
@@ -305,6 +322,9 @@ mod sys {
                 Stdin::Same => {
                     pid = process.parent;
                     if process.is_shell() {
+                        if has_put_aside_input(&process, own) {
+                            return Feeder::Group;
+                        }
                         shell = Some(process);
                     } else if !WRAPPERS.contains(&process.name.as_str()) {
                         return Feeder::Shared;
@@ -315,8 +335,8 @@ mod sys {
                 }
                 Stdin::Other | Stdin::Unknown => {
                     return match shell {
-                        // Some shells run the last part of a pipeline themselves.
-                        Some(shell) if feeds(&shell, own) => Feeder::Group,
+                        // One that had no input at all has nothing to put aside.
+                        Some(shell) if feeds(&shell) => Feeder::Group,
                         Some(_) => Feeder::Inherited,
                         None => Feeder::Launcher,
                     };
@@ -326,12 +346,33 @@ mod sys {
         Feeder::Shared
     }
 
+    /// Whether this shell got other input, and has this one only for a part of
+    /// its commands, as in `{ …; } < file`. zsh runs the last part of a pipeline
+    /// that way, too. The other input is then at a higher number, to be put back.
+    fn has_put_aside_input(shell: &Process, own: &Metadata) -> bool {
+        // Shells make nothing else, while programs also hand out sockets.
+        if !own.file_type().is_fifo() && !own.is_file() {
+            return false;
+        }
+        // What a child writes is for the shell to read, as in `$(…)`.
+        let written: Vec<u64> = children(shell.pid).into_iter().filter_map(output).collect();
+        readable(shell.pid).into_iter().any(|one| {
+            // At 10, zsh has the terminal, or /dev/null for `-c`. At 255, bash
+            // has the terminal.
+            let is_its_own =
+                one.number == 255 || (one.number == 10 && one.is_device && shell.is("zsh"));
+            let is_written = one.pipe.is_some_and(|pipe| written.contains(&pipe));
+            one.number >= 10 && !is_its_own && !is_written
+        })
+    }
+
     /// Whether a child of this shell writes into the pipe.
-    fn feeds(shell: &Process, own: &Metadata) -> bool {
-        own.file_type().is_fifo()
-            && children(shell.pid)
-                .into_iter()
-                .any(|child| writes_into(child, own))
+    fn feeds(shell: &Process) -> bool {
+        let Some(own) = input() else {
+            return false;
+        };
+        let children = children(shell.pid).into_iter();
+        children.filter_map(output).any(|pipe| pipe == own)
     }
 
     /// Name and parent of a process.
@@ -365,12 +406,47 @@ mod sys {
         pids.filter_map(|pid| pid.parse().ok()).collect()
     }
 
+    /// The descriptors that can be read from, except for regular files, as a
+    /// script that a shell reads is one.
     #[cfg(not(target_os = "macos"))]
-    fn writes_into(pid: i32, own: &Metadata) -> bool {
+    fn readable(pid: i32) -> Vec<Readable> {
+        let Ok(entries) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+            return Vec::new();
+        };
+        let found = entries.filter_map(|entry| {
+            let entry = entry.ok()?;
+            let number: i32 = entry.file_name().to_str()?.parse().ok()?;
+            let metadata = std::fs::metadata(entry.path()).ok()?;
+            let info = std::fs::read_to_string(format!("/proc/{pid}/fdinfo/{number}")).ok()?;
+            let flags = info.lines().find_map(|line| line.strip_prefix("flags:"))?;
+            let flags = i32::from_str_radix(flags.trim(), 8).ok()?;
+            let is_readable = flags & libc::O_ACCMODE != libc::O_WRONLY;
+            (is_readable && !metadata.is_file()).then(|| Readable {
+                number,
+                is_device: metadata.file_type().is_char_device(),
+                pipe: pipe(&metadata),
+            })
+        });
+        found.collect()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn pipe(metadata: &Metadata) -> Option<u64> {
         use std::os::unix::fs::MetadataExt;
 
-        let its = std::fs::metadata(format!("/proc/{pid}/fd/1"));
-        its.is_ok_and(|its| (its.dev(), its.ino()) == (own.dev(), own.ino()))
+        metadata.file_type().is_fifo().then(|| metadata.ino())
+    }
+
+    /// The pipe on standard input of this process.
+    #[cfg(not(target_os = "macos"))]
+    fn input() -> Option<u64> {
+        pipe(&std::fs::metadata("/proc/self/fd/0").ok()?)
+    }
+
+    /// The pipe that a process has as its standard output.
+    #[cfg(not(target_os = "macos"))]
+    fn output(pid: i32) -> Option<u64> {
+        pipe(&std::fs::metadata(format!("/proc/{pid}/fd/1")).ok()?)
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -461,10 +537,50 @@ mod sys {
         found.copied().filter(|pid| *pid > 0).collect()
     }
 
+    /// As above.
+    #[cfg(target_os = "macos")]
+    fn readable(pid: i32) -> Vec<Readable> {
+        // From <sys/proc_info.h>: numbers and types, of 4 bytes each. The types
+        // are those of `proc_pidfdinfo`, but for sockets.
+        const LIST: i32 = 1;
+        const READ: u32 = 1;
+        const SOCKET_TYPE: i32 = 2;
+        let mut list = [[0_i32; 2]; 1024];
+        let size = size_of_val(&list) as i32;
+        // SAFETY: the buffer has the size given.
+        let length = unsafe { libc::proc_pidinfo(pid, LIST, 0, list.as_mut_ptr().cast(), size) };
+        let count = usize::try_from(length).unwrap_or_default() / size_of::<[i32; 2]>();
+        let found = list.iter().take(count).filter_map(|[number, kind]| {
+            let flavor = match *kind {
+                VNODE => VNODE,
+                SOCKET_TYPE => SOCKET,
+                PIPE => PIPE,
+                _ => return None,
+            };
+            let info = descriptor(pid, *number, flavor).ok()?;
+            let flags = u32::from_ne_bytes(info.first_chunk().copied()?);
+            // `vst_mode` follows the device number in `vinfo_stat`.
+            let mode = u16::from_ne_bytes(info[28..].first_chunk().copied()?);
+            let mode = mode & libc::S_IFMT;
+            let is_file = flavor == VNODE && mode == libc::S_IFREG;
+            let is_device = flavor == VNODE && mode == libc::S_IFCHR;
+            (flags & READ != 0 && !is_file).then(|| Readable {
+                number: *number,
+                is_device,
+                pipe: (flavor == PIPE).then(|| self::number(&info, IDENTITY)),
+            })
+        });
+        found.collect()
+    }
+
     /// From <sys/proc_info.h>. What the kernel tells about any descriptor starts
     /// with `proc_fileinfo` (24 bytes) and `vinfo_stat` (136 bytes).
     #[cfg(target_os = "macos")]
     const IDENTITY: usize = 24 + 136;
+    #[cfg(target_os = "macos")]
+    const VNODE: i32 = 1;
+    #[cfg(target_os = "macos")]
+    const SOCKET: i32 = 3;
     #[cfg(target_os = "macos")]
     const PIPE: i32 = 6;
 
@@ -488,23 +604,24 @@ mod sys {
         u64::from_ne_bytes(bytes.unwrap_or_default())
     }
 
-    /// The two ends of a pipe are told apart, and each names the other.
+    /// The two ends of a pipe have different names. Here it is that of the end to
+    /// read from.
     #[cfg(target_os = "macos")]
-    fn writes_into(pid: i32, _: &Metadata) -> bool {
+    fn input() -> Option<u64> {
         // SAFETY: has no conditions.
-        let own = descriptor(unsafe { libc::getpid() }, 0, PIPE);
-        let its = descriptor(pid, 1, PIPE);
-        let (Ok(own), Ok(its)) = (own, its) else {
-            return false;
-        };
-        let end = number(&own, IDENTITY);
-        end != 0 && number(&its, IDENTITY + 8) == end
+        let info = descriptor(unsafe { libc::getpid() }, 0, PIPE).ok()?;
+        Some(number(&info, IDENTITY)).filter(|end| *end != 0)
+    }
+
+    /// The end to write to names the other one next to itself.
+    #[cfg(target_os = "macos")]
+    fn output(pid: i32) -> Option<u64> {
+        let info = descriptor(pid, 1, PIPE).ok()?;
+        Some(number(&info, IDENTITY + 8)).filter(|end| *end != 0)
     }
 
     #[cfg(target_os = "macos")]
     fn stdin_of(pid: i32, own: &Metadata) -> Stdin {
-        const VNODE: i32 = 1;
-        const SOCKET: i32 = 3;
         let kind = own.file_type();
         let flavor = if kind.is_fifo() {
             PIPE

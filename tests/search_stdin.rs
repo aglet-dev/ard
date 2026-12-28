@@ -230,16 +230,18 @@ fn input_of_a_group_of_commands_is_unclear() {
             format!("(sleep 1; echo x 15) | {{ (cd .; {search}; exit $?); }}"),
             format!("echo x 15 | {name} search.sh"),
             format!("{{ {search}; }} < list"),
+            format!("while read name; do {search}; done < list; exit 2"),
+            // Nothing is left in these, or was ever there.
+            format!("true | {{ sleep 0.3; {search}; }}"),
+            format!("true | {{ sleep 0.3; (cd .; {search}; exit $?); }}"),
+            format!("look() {{ sleep 0.3; {search}; }}; true | look"),
         ] {
             let printed = run(&script);
-            // zsh runs a loop at the end of a pipeline itself. Once that has read
-            // the last line, the pipe looks like one that an agent closed.
-            let is_last_line = script.contains("while") && name == "zsh";
-            let is_told = printed.1.contains(" files | stdin was empty\n");
-            // Others put the last command in the place of the group, so that the
-            // pipe is for that one alone.
-            let is_direct = name != "bash" && printed == (0, found.clone());
-            if !(is_direct || is_last_line && is_told) {
+            // Some shells put the last command in the place of the group, so that
+            // its input is for that one alone.
+            let nothing = "error: no match for 15: stdin is empty\n".to_owned();
+            let is_direct = name != "bash" && [(0, found.clone()), (1, nothing)].contains(&printed);
+            if !is_direct {
                 let expected = (2, UNCLEAR.to_owned());
                 assert_eq!(printed, expected, "{name}: {script}");
             }
@@ -265,13 +267,57 @@ fn input_of_a_group_of_commands_is_unclear() {
     eprintln!("tested with {names:?}");
 }
 
+/// Agents close the input of a command, or leave it open without a word. What a
+/// shell does with other descriptors must not look like a pipeline.
+#[cfg(unix)]
+#[test]
+fn a_shell_with_empty_input_searches_the_directory() {
+    let dir = project("empty_input");
+    let search = "\"$ARD\" search 15";
+    let shells = shells();
+    for shell in shells.iter().filter(|shell| shell.options == "-c") {
+        for script in [
+            format!("cd . && {search}; exit $?"),
+            format!("look() {{ {search}; }}; look 2>&1; exit $?"),
+            format!("{{ {search}; }} 2>/dev/null; exit $?"),
+            format!("(cd .; {search}; exit $?)"),
+            format!("exec 7<a.txt; {search}; exit $?"),
+            format!("true | true; {search}; exit $?"),
+            format!("found=$({search}; exit $?) && echo \"$found\""),
+            format!("found=$({search}) && echo \"$found\""),
+            format!("cat a.txt | cat >/dev/null; if true; then {search}; fi; exit $?"),
+        ] {
+            for is_open in [true, false] {
+                let (reader, writer) = pipe().unwrap();
+                let writer = is_open.then_some(writer);
+                let mut command = Command::new(&shell.program);
+                isolate(&mut command);
+                command.env("ARD", env!("CARGO_BIN_EXE_ard"));
+                command.arg("-c").arg(&script).current_dir(&dir);
+                let printed = result(&command.stdin(reader).output().unwrap());
+                drop(writer);
+                let note = match is_open {
+                    true => "stdin not read",
+                    false => "stdin was empty",
+                };
+                let expected = format!("1 match in 1 file | {note}\n{IN_FILE}");
+                let name = shell.program.display();
+                assert_eq!(printed, (0, expected), "{name}: {script}");
+            }
+        }
+    }
+}
+
 /// The script goes on, and none of its lines is taken for input.
 #[cfg(unix)]
 #[test]
 fn a_script_that_a_shell_reads_searches_the_directory() {
     let dir = project("scripts");
     let unread = format!("1 match in 1 file | stdin not read\n{IN_FILE}{HINT}");
-    for shell in ["bash", "bash -s", "bash -e -o pipefail"] {
+    let has_zsh = shells().iter().any(|shell| shell.program.ends_with("zsh"));
+    let zsh = has_zsh.then_some("zsh");
+    let names = ["bash", "bash -s", "bash -e -o pipefail"];
+    for shell in names.into_iter().chain(zsh) {
         for search in ["\"$ARD\" search 15", "(cd .; \"$ARD\" search 15)"] {
             let script = format!("printf '%s\\n' '{search}' 'echo done' | {shell}");
             let output = run_in_bash(&dir, &script).output().unwrap();
