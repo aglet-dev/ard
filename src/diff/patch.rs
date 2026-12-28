@@ -165,6 +165,24 @@ impl FilePatch {
         patch
     }
 
+    /// Of lines that were compared by `ard` itself. The numbers are those of the
+    /// first line in the old and in the new file.
+    pub(crate) fn of_lines<'a>(
+        lines: impl Iterator<Item = (Op, &'a str)>,
+        old_start: usize,
+        new_start: usize,
+    ) -> Self {
+        let mut patch = Self {
+            at: (old_start, new_start),
+            ..Self::default()
+        };
+        for (index, (op, line)) in lines.enumerate() {
+            patch.push(op, line.as_bytes(), index == 0);
+        }
+        patch.finish();
+        patch
+    }
+
     /// Git prints a change of the file type as a deletion and a new file.
     fn absorb(&mut self, other: Self) {
         self.is_new = false;

@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::{Cli, PLANNED};
 
 /// The skill of the program comes first.
-const SKILLS: [(&str, &str); 13] = [
+const SKILLS: [(&str, &str); 14] = [
     ("ard", include_str!("skills/ard.md")),
     ("read", include_str!("skills/read.md")),
     ("outline", include_str!("skills/outline.md")),
@@ -19,6 +19,7 @@ const SKILLS: [(&str, &str); 13] = [
     ("diff", include_str!("skills/diff.md")),
     ("log", include_str!("skills/log.md")),
     ("blame", include_str!("skills/blame.md")),
+    ("note", include_str!("skills/note.md")),
     ("bind", include_str!("skills/bind.md")),
     ("unbind", include_str!("skills/unbind.md")),
     ("shims", include_str!("skills/shims.md")),
@@ -77,14 +78,31 @@ fn options(topic: &str) -> String {
     cli.build();
     let command = cli.find_subcommand_mut(topic);
     let mut command = command.cloned().unwrap_or(cli);
-    let usage = command.render_usage().to_string();
-    let usage = usage.trim_start_matches("Usage: ").lines().map(str::trim);
-    let usage: Vec<String> = usage.map(|form| format!("`{form}`")).collect();
-    let mut lines = vec![format!("Usage: {}", usage.join(" or ")), String::new()];
     let is_global = |arg: &&Arg| arg.is_global_set();
+    let mut lines = Vec::new();
+    if topic != "ard" {
+        // Commands of this command.
+        for inner in command.get_subcommands_mut() {
+            lines.extend([usage(inner), String::new()]);
+            let own = listed(inner).filter(|arg| !is_global(arg));
+            lines.extend(own.map(line).chain([String::new()]));
+        }
+    }
+    if lines.is_empty() {
+        lines.extend([usage(&mut command), String::new()]);
+    } else {
+        lines.extend(["Options of all of these:".to_owned(), String::new()]);
+    }
     let (own, global): (Vec<&Arg>, Vec<&Arg>) = listed(&command).partition(|arg| !is_global(arg));
     lines.extend(own.into_iter().chain(global).map(line));
     lines.join("\n")
+}
+
+fn usage(command: &mut Command) -> String {
+    let usage = command.render_usage().to_string();
+    let usage = usage.trim_start_matches("Usage: ").lines().map(str::trim);
+    let usage: Vec<String> = usage.map(|form| format!("`{form}`")).collect();
+    format!("Usage: {}", usage.join(" or "))
 }
 
 fn listed(command: &Command) -> impl Iterator<Item = &Arg> {
