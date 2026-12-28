@@ -15,7 +15,7 @@ use super::{Query, after_saving, saved, scan};
 use crate::budget::{Budget, elide_middle};
 use crate::config::{Config, Overrides};
 use crate::encoding::TextEncoding;
-use crate::model::Envelope;
+use crate::model::{Envelope, Error, ErrorCode};
 use crate::reader::{GAP, line_prefix, line_range, plural, truncation_note};
 use crate::resume::{Resume, command_line, json_args, shell_word};
 
@@ -601,6 +601,13 @@ impl SearchResult {
         next.args(limits)
     }
 
+    /// What could not be searched, if there is something. The matches may then not
+    /// be all there are.
+    pub fn unreadable(&self) -> Option<Error> {
+        let note = self.unreadable_note.clone()?;
+        Some(Error::new(ErrorCode::Io, note))
+    }
+
     /// Text output: header, matches by file, then commands for what is left.
     pub fn to_text(&self, limits: &Overrides) -> String {
         let mut out = self.header();
@@ -641,7 +648,8 @@ impl SearchResult {
             let next = hidden.map(|(path, resume)| resume.args(path, limits));
             (next, hidden.is_some_and(|(path, _)| is_stdin(path)))
         };
-        let envelope = Envelope::success("search", self.data);
+        let error = self.unreadable();
+        let envelope = Envelope::success("search", self.data).incomplete(error);
         match next {
             Some(_) if is_gone => envelope.truncated(None),
             Some(args) => envelope.truncated(json_args(&args)),
@@ -712,9 +720,6 @@ impl SearchResult {
         if self.cut.len() > 1 {
             let others = plural(self.cut.len() - 1, "more line");
             let _ = writeln!(out, "also cut: {others}");
-        }
-        if let Some(note) = &self.unreadable_note {
-            let _ = writeln!(out, "{note}");
         }
         if let Some(hint) = self.query.unread_hint() {
             let _ = writeln!(out, "{hint}");

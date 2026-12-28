@@ -31,6 +31,9 @@ pub struct Commit {
     /// Short, and taken by every command. In jj, the change.
     pub name: String,
     pub commit: String,
+    /// The change of jj, in a repository of both where `name` is that of git.
+    /// `None` if jj does not have the commit, or if it is one of several.
+    pub change: Option<String>,
     /// When it was written, as `2024-01-31`.
     pub date: String,
     pub author: String,
@@ -82,6 +85,7 @@ impl Commit {
                 subject: subject(&message),
                 name,
                 commit,
+                change: None,
                 date,
                 message,
                 rest,
@@ -91,12 +95,15 @@ impl Commit {
     }
 
     /// `1a2b3c4 2024-01-31 Add a thing`. In jj, the commit follows the change:
-    /// `qpvuntsm 1a2b3c4d5e6f 2024-01-31 Add a thing`.
+    /// `qpvuntsm 1a2b3c4d5e6f 2024-01-31 Add a thing`, also if git was asked.
     fn line(&self) -> String {
         format!("{} {}", self.head(), self.title())
     }
 
     fn head(&self) -> String {
+        if let Some(change) = &self.change {
+            return format!("{change} {} {}", self.name, self.date);
+        }
         // A name of git, or of a change with several commits, is the commit.
         if self.commit.starts_with(&self.name) || !self.recorded {
             return format!("{} {}", self.name, self.date);

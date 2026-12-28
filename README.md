@@ -21,7 +21,7 @@ its package in the [releases](https://github.com/aglet-dev/ard/releases):
 The programs for Linux run on every distribution.
 
 ```sh
-version=0.10.0
+version=0.11.0
 target=aarch64-apple-darwin   # or the one for your Linux
 url=https://github.com/aglet-dev/ard/releases/download/v$version
 curl -fLO "$url/ard-$version-$target.tar.gz"
@@ -40,7 +40,7 @@ The package holds one program that needs nothing else. To update, do the same ag
 To build it from source, you need a current Rust and a C compiler:
 
 ```sh
-git clone --depth 1 --branch v0.10.0 https://github.com/aglet-dev/ard
+git clone --depth 1 --branch v0.11.0 https://github.com/aglet-dev/ard
 cargo install --locked --path ard
 ```
 
@@ -690,15 +690,22 @@ $ make -k 2>&1 | ard search 'error:' -A 1
 The first line always tells what was searched: `in stdin`, or `in 2 files`. A pipe alone
 does not say that someone meant it. Programs that run commands, agents among them, often
 leave one open that nobody writes to, and in a `while read` loop it holds the rest of the
-list. So without a `PATH`, `ard` looks at who made the pipe:
+list. So without a `PATH`, `ard` looks at who made the pipe, and does not guess where both
+could be meant:
 
 | Standard input | Searched |
 | :-- | :-- |
 | A terminal, `/dev/null`, or none | The current directory |
 | A pipe or file that a shell connected to `ard`, as in `make \| ard search x` | Standard input, to its end, however long the command takes |
 | A pipe or socket that another program connected to `ard` | Standard input if something comes within a quarter of a second, or else the current directory |
-| One that the parent process has as its own, as in a loop or a script that is piped into `bash` | The current directory; nothing is taken from it |
+| One that leads into a loop, a function, an `if`, `{ …; }` or a script around `ard` | Neither: that is an error with exit code 2, which gives the command for each |
+| One that a program gave to the shell around `ard` | The current directory if the pipe is empty, or else an error as above |
+| The script that a shell reads, as in `curl … \| bash`, or the input of another program that calls `ard` | The current directory; nothing is taken from it |
 
+- `make | { ard search x; }` wants the output. A search in `ls | while read dir; do …; done`
+  most likely wants a directory. Write `ard search x -` for the first and `ard search x .` for
+  the second. `-` takes all that is left, so a loop ends after it. Some shells, such as dash, give
+  the pipe to the last command of a group alone, which is then searched as in a plain pipe.
 - If the current directory was searched although there was a pipe, the first line ends with
   `| stdin not read` or `| stdin was empty`. If something is waiting in the pipe, the last line
   gives the command that searches it. In JSON, this is `stdin` in `data`.
@@ -750,7 +757,10 @@ list. So without a `PATH`, `ard` looks at who made the pipe:
   total of matching lines and of files with a match, whether they are shown or not:
   `matches 1-20 of 137 in 5 of 23 files`. With `--json` these are
   `total_matches`, `total_files` and `remaining_matches`. Files that could not be
-  read are named at the end, and the total is then `at least` that number.
+  read do not keep the others from being searched. The total is then `at least` that
+  number, the first of them is named on standard error, and the exit code is 2, as in grep
+  and ripgrep, also if there are matches. In JSON, `ok` is `false` beside the `data`. With
+  `-q`, one match is enough for 0.
 - `-l` and `-c` list files in path order up to the character budget; the limit of 20
   is for matching lines only. They leave out files without a match, which `-L` lists,
   count lines and not every match in a line, and name the file even if there is only
@@ -841,6 +851,10 @@ number in the old file, all others are those in the new one. `@@` starts a new p
   that are not tracked yet and not ignored. That is what `jj diff` does, and more
   than `git diff`, which leaves out staged changes and new files. An overview gives
   its sums without the untracked files, because it does not read all of them.
+- **`ard diff --ignore-working-copy`** does what it does in `jj diff`: the files are not
+  looked at, the working copy is taken as jj last recorded it, and nothing at all is
+  written. In a repository of both, it asks jj. It is an error in one of git alone, and with a
+  single revision of git, which is compared with the files.
 - **In a repository of both git and jj**, revisions of either can be given: `-r`,
   `--from` and `--to` go to jj, anything else to git. The plain command asks git, as
   both see the same change. It asks jj if the working copy is a merge or its parent
@@ -849,7 +863,8 @@ number in the old file, all others are those in the new one. `@@` starts a new p
   working copy in its operation log whenever it runs. `ard` tells it not to, which
   takes jj 0.41 or newer. jj still stores the snapshot itself as unused objects, until
   `jj util gc` removes them. After a commit made with git, jj wants to take that in
-  first: `ard diff -r` then asks you to run `jj status` once.
+  first: `ard diff -r` then asks you to run `jj status` once, or to add
+  `--ignore-working-copy`.
 - A name that is both a revision and a file is not guessed: put `--` before the file,
   as in `ard diff -- docs`.
 - Files come from git or jj, with their rules for renames, line endings, filters and
@@ -917,8 +932,8 @@ v0.5.0:src/budget.rs:100-112 of 323 | method Budget::admit
 | `ard blame FILE:10-40`, `FILE NAME` | The commits of some lines, or of a function or type |
 
 - **In jj, use `-r`**: `ard read -r @- FILE` and `ard log -r 'main..@'`. In a repository
-  of both, `-r` asks jj and everything else asks git, as for `ard diff`. `log` then tells
-  the change and the commit, and `@` stands for the change of the working copy:
+  of both, `-r` asks jj and everything else asks git, as for `ard diff`. `log` tells
+  the change and the commit. With `-r`, `@` stands for the change of the working copy:
 
   ```console
   $ ard log -r ::@
@@ -931,9 +946,19 @@ v0.5.0:src/budget.rs:100-112 of 323 | method Budget::admit
   `not recorded yet` means that files have changed since jj last looked, so there is no
   commit yet that jj will know later. A change that stands for several commits is left
   out, and each line has only its commit.
-- **`ard blame` tells both names, too**, in a repository of jj alone. In one of both, it
-  does so for `CHANGE:FILE`, while `ard blame FILE` and `ard blame -r REVSET FILE` have
-  only the commits, named as in git.
+- **In a repository of both, git names the commit and jj adds its change**, in `ard log`
+  without `-r` and in `ard blame`:
+
+  ```console
+  $ ard log
+  HEAD | 2 commits
+  rstsksrn f0c5269 2026-12-26 Open the file twice
+  vxxtxlnm 9025e8c 2026-12-26 Add the reader
+  ```
+
+  A commit that jj has not seen yet, such as one just made with git, has only its own name,
+  as do all commits where jj is not installed. In JSON, this is `change`, and `name` is still
+  the commit.
 - **`ard log --ignore-working-copy`** does what it does in `jj log`: the files are not
   looked at, and the working copy is taken as jj last recorded it. Nothing at all is
   written then, not even an unused object. It also works after a commit made with git,

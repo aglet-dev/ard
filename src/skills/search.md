@@ -56,7 +56,8 @@ marks a match, where lines of context are shown, too. `-o` shows no context.
   with `next:`, the command that continues it. Run it as it stands.
 - Files that `.gitignore` or `.ignore` exclude, hidden files, binary files and symbolic
   links are left out. A file that is given as PATH is always searched.
-- The exit code is 1 if nothing matches.
+- The exit code is 1 if nothing matches. It is 2 if a file or directory could not be read, also
+  if there are matches in others: those are printed, and the error goes to standard error.
 
 `-l` and `-c` print one file per line instead: `src/a.rs`, or `src/a.rs:12` for 12 matching
 lines. Files without a match are left out. All others are listed, up to the character
@@ -69,8 +70,10 @@ case. The first line tells what was searched: `3 matches in stdin`, or `in 2 fil
 
 - A PATH wins over a pipe. So do `ard search -r`, `-g`, `-t` and all options about directories:
   with them, the current directory is searched.
+- In a loop, a function, an `if` or a script that a pipe leads into, add `-` to search the pipe
+  or `.` for the current directory. Without either, that is an error, as both could be meant.
 - `| stdin not read` in the first line means that the current directory was searched although
-  there is a pipe. In a loop or a script it belongs to the shell. If you meant it, add `-`.
+  there is a pipe. If you meant it, add `-`.
 - What was not shown is gone. The last line then tells how to save the output and go on.
 - The exit code is that of `ard`: 1 if nothing matches, whether COMMAND failed or not. For
   the errors in a long output, `COMMAND 2>&1 | ard` needs no pattern.

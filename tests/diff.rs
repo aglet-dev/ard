@@ -852,6 +852,18 @@ fn jj_shows_the_working_copy_without_recording_it() {
         ),
     ];
     assert_eq!(files(&json), expected);
+    // What jj has recorded is less, and nothing is written for it.
+    let all = state(&repo.root);
+    let recorded = repo.json(&["--ignore-working-copy"]);
+    let title = "changes in @, as jj last recorded it";
+    assert_eq!(recorded["data"]["comparison"], title);
+    assert_eq!(files(&recorded), []);
+    let commit = ["--ignore-working-copy", "-r", "@-", "--stat"];
+    let shown = repo.diff(&[&commit[..], &["--max-chars", "60"]].concat());
+    let next = shown.lines().find(|line| line.starts_with("next: "));
+    assert!(next.unwrap().contains(" --ignore-working-copy"), "{shown}");
+    assert_eq!(repo.json(&commit)["data"]["total_files"], 3);
+    assert!(state(&repo.root) == all, "something was written");
     // Read again, it sees what was written since.
     repo.write("same.txt", "y\n");
     assert_eq!(repo.json(&[])["data"]["total_files"], 4);
@@ -954,12 +966,36 @@ fn a_shared_repository_takes_revisions_of_both() {
             .contains("give revisions of jj with -r")
     );
 
+    // The working copy as jj has it, without a look at the files.
+    let recorded = repo.root.join(".jj");
+    let all = (state(&recorded), state(&repo.root.join(".git")));
+    for args in [
+        &["--ignore-working-copy"][..],
+        &["--ignore-working-copy", "-r", "@"],
+        &["--ignore-working-copy", "a.txt"],
+    ] {
+        let json = repo.json(args);
+        assert_eq!(json["data"]["vcs"], "jj", "{args:?}");
+        assert_eq!(json["data"]["total_files"], 0, "{args:?}");
+    }
+    let args = ["--ignore-working-copy", "-r", "@-"];
+    assert_eq!(change(&args), of("jj", "-1 +2"));
+    assert!((state(&recorded), state(&repo.root.join(".git"))) == all);
+    // Between two commits of git, no file is looked at anyway.
+    let args = ["--ignore-working-copy", "HEAD~1", "HEAD"];
+    assert_eq!(change(&args), of("git", "-1 +2"));
+    let message = repo.error(&["--ignore-working-copy", "HEAD~1"], 2);
+    assert!(message.contains("give revisions of jj"), "{message}");
+
     // After a commit made with git, the plain command goes on working.
     repo.run("git", &["commit", "--quiet", "--all", "--message=side"]);
     repo.write("a.txt", "4\n");
     assert_eq!(change(&[]), of("git", "-3 +4"));
     let message = repo.error(&["-r", "@"], 2);
     assert!(message.contains("run 'jj status' once"), "{message}");
+    assert!(message.contains("with --ignore-working-copy"), "{message}");
+    let args = ["--ignore-working-copy", "-r", "@-"];
+    assert_eq!(change(&args), of("jj", "-1 +2"));
     jj(&["status"]);
     assert_eq!(change(&["-r", "@"]), of("jj", "-3 +4"));
 
