@@ -1039,7 +1039,7 @@ noted n1 | src/a.rs:3-10 function open_file
 $ ard note add src/a.rs:40-80 "holds the lock all the way"
 noted n2 | src/a.rs:40-80 lines in method Reader::close
 $ ard note list
-2 notes | 1 moved, 1 changed | session ck-1 (env)
+2 notes | 1 moved, 1 changed | session task-1 (env)
 n2 src/a.rs:44-84 lines in method Reader::close | moved from 40-80 | holds the lock all the way
 n1 src/a.rs:3-14 function open_file | changed, so outdated | retries only here, 3 times at most | ard note show n1
 $ ard note add --replace n1 "5 times at most"
